@@ -28,6 +28,26 @@ public sealed class CaptureEngine : IDisposable {
 
     private IDirect3DDevice? winrtDevice;
     private Direct3D11CaptureFramePool? framePool;
+
+    // Own D3D11 device used to read captured frames back to CPU memory (staging texture),
+    // bypassing the slower SoftwareBitmap path so frame delivery is not throttled.
+    private unsafe ID3D11Device* captureDev;
+    private unsafe ID3D11DeviceContext* captureCtx;
+    private unsafe ID3D11Texture2D* stagingTex;
+    private int stagingW;
+    private int stagingH;
+    private byte[]? frameBuf;
+
+    // IDirect3DDxgiInterfaceAccess (not projected by CsWinRT) - gets the ID3D11Texture2D
+    // behind a captured frame's IDirect3DSurface.
+    [ComImport]
+    [Guid("035f3ab4-482e-4e50-b41f-8a7f8bd8552b")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDirect3DDxgiInterfaceAccess {
+        IntPtr GetInterface(ref Guid iid);
+    }
+
+    private static readonly Guid IidD3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
     private GraphicsCaptureSession? session;
     private GraphicsCaptureItem? item;
 
@@ -40,7 +60,6 @@ public sealed class CaptureEngine : IDisposable {
     private int height;
     private int cropX;
     private int cropY;
-    private DateTime lastFrameTime = DateTime.MinValue;
     private bool running;
     private bool disposed;
 
@@ -263,16 +282,21 @@ public sealed class CaptureEngine : IDisposable {
         // makes frame surfaces live on the game's device, and touching them from the
         // capture thread while the game renders crashes with access violations.
         ID3D11Device* dev;
+        ID3D11DeviceContext* ctx;
         var levels = new[] { D3D_FEATURE_LEVEL.D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL.D3D_FEATURE_LEVEL_11_0 };
         HRESULT hr;
         fixed (D3D_FEATURE_LEVEL* lv = levels) {
             hr = D3D11CreateDevice(null, D3D_DRIVER_TYPE.D3D_DRIVER_TYPE_HARDWARE, HMODULE.NULL,
                 (uint)D3D11_CREATE_DEVICE_FLAG.D3D11_CREATE_DEVICE_BGRA_SUPPORT, lv, (uint)levels.Length,
-                D3D11.D3D11_SDK_VERSION, &dev, null, null);
+                D3D11.D3D11_SDK_VERSION, &dev, null, &ctx);
         }
 
         if (FAILED(hr) || dev == null)
             throw new InvalidOperationException($"D3D11CreateDevice failed: 0x{(uint)hr:X8}");
+
+        // Keep the device + immediate context alive for staging readbacks.
+        captureDev = dev;
+        captureCtx = ctx;
 
         IDXGIDevice* dxgi = null;
         dev->QueryInterface(__uuidof<IDXGIDevice>(), (void**)&dxgi);
@@ -295,7 +319,7 @@ public sealed class CaptureEngine : IDisposable {
         } finally {
             if (dxgi != null)
                 dxgi->Release();
-            dev->Release();
+            // note: dev/ctx stay alive in captureDev/captureCtx - released in Dispose
         }
     }
 
@@ -471,48 +495,109 @@ public sealed class CaptureEngine : IDisposable {
         if (disposed)
             return;
         try {
-            var cfg = plugin.Config;
-            var fps = Math.Clamp(cfg.Fps, 1, 240);
-            var now = DateTime.UtcNow;
-            if ((now - lastFrameTime).TotalMilliseconds < 1000.0 / fps - 2)
-                return;
-            lastFrameTime = now;
-
             frameCount++;
             if ((DateTime.UtcNow - lastFrameLog).TotalSeconds >= 10) {
                 lastFrameLog = DateTime.UtcNow;
-                DvLog.Debug($"capture: {frameCount / 10.0:N1} frames/s written to ffmpeg ({width}x{height})");
+                DvLog.Debug($"capture: {frameCount / 10.0:N1} frames/s delivered by WGC ({width}x{height})");
                 frameCount = 0;
             }
 
+            // No software frame-rate throttle: every frame WGC delivers is forwarded.
             // Never block the capture callback thread (blocking it in Task.Wait crashed
             // the game with an access violation inside the awaited WinRT call).
-            // Drop the frame if a previous one is still being processed.
+            // Drop the frame only if the previous one is still being processed.
             if (!frameGate.Wait(0))
                 return;
-            _ = ProcessFrameAsync(sender);
+            ProcessFrame(sender);
         } catch (Exception e) {
             DvLog.Error(e, "frame dispatch failed");
         }
     }
 
-    private async Task ProcessFrameAsync(Direct3D11CaptureFramePool sender) {
+    private unsafe void EnsureStaging(int w, int h) {
+        if (stagingTex != null && stagingW == w && stagingH == h)
+            return;
+        if (stagingTex != null) { stagingTex->Release(); stagingTex = null; }
+        var desc = new D3D11_TEXTURE2D_DESC {
+            Width = (uint)w,
+            Height = (uint)h,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc = new DXGI_SAMPLE_DESC(1, 0),
+            Usage = D3D11_USAGE.D3D11_USAGE_STAGING,
+            BindFlags = 0,
+            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ,
+        };
+        ID3D11Texture2D* newTex = null;
+        if (FAILED(captureDev->CreateTexture2D(&desc, null, &newTex))) {
+            DvLog.Warn($"capture: staging texture creation failed ({w}x{h})");
+            return;
+        }
+
+        stagingTex = newTex;
+
+        stagingW = w;
+        stagingH = h;
+        frameBuf = new byte[w * h * 4];
+    }
+
+    private unsafe void ProcessFrame(Direct3D11CaptureFramePool sender) {
         try {
             using var frame = sender.TryGetNextFrame();
             if (frame == null)
                 return;
-            using var bitmap = await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface, BitmapAlphaMode.Ignore);
             var size = frame.ContentSize;
-            var buffer = new Windows.Storage.Streams.Buffer((uint)(size.Width * size.Height * 4));
-            bitmap.CopyToBuffer(buffer);
-            using var reader = DataReader.FromBuffer(buffer);
-            var bytes = new byte[buffer.Length];
-            reader.ReadBytes(bytes);
-            lock (sync) {
-                if (!running || ffmpegStdin == null || ffmpeg is not { HasExited: false })
+            if (size.Width <= 0 || size.Height <= 0 || captureDev == null || captureCtx == null)
+                return;
+
+            // Get the ID3D11Texture2D behind the frame's IDirect3DSurface.
+            ID3D11Texture2D* srcTex = null;
+            var unk = Marshal.GetIUnknownForObject(frame.Surface);
+            try {
+                var access = (IDirect3DDxgiInterfaceAccess)Marshal.GetObjectForIUnknown(unk);
+                var iid = IidD3D11Texture2D;
+                var p = access.GetInterface(ref iid);
+                if (p != IntPtr.Zero)
+                    srcTex = (ID3D11Texture2D*)p; // ownership transfers to us
+            } finally {
+                Marshal.Release(unk);
+            }
+
+            if (srcTex == null)
+                return;
+
+            try {
+                EnsureStaging(size.Width, size.Height);
+                if (stagingTex == null || frameBuf == null)
                     return;
-                ffmpegStdin.Write(bytes, 0, bytes.Length);
-                ffmpegStdin.Flush();
+                captureCtx->CopyResource((ID3D11Resource*)stagingTex, (ID3D11Resource*)srcTex);
+                D3D11_MAPPED_SUBRESOURCE mapped;
+                if (FAILED(captureCtx->Map((ID3D11Resource*)stagingTex, 0, D3D11_MAP.D3D11_MAP_READ, 0, &mapped)))
+                    return;
+                try {
+                    var rowBytes = stagingW * 4;
+                    var buf = frameBuf;
+                    if (mapped.RowPitch == rowBytes) {
+                        Marshal.Copy((IntPtr)mapped.pData, buf, 0, buf.Length);
+                    } else {
+                        for (var y = 0; y < stagingH; y++) {
+                            var rowPtr = new IntPtr((long)mapped.pData + (long)y * mapped.RowPitch);
+                            Marshal.Copy(rowPtr, buf, y * rowBytes, rowBytes);
+                        }
+                    }
+
+                    lock (sync) {
+                        if (!running || ffmpegStdin == null || ffmpeg is not { HasExited: false })
+                            return;
+                        ffmpegStdin.Write(buf, 0, buf.Length);
+                        ffmpegStdin.Flush();
+                    }
+                } finally {
+                    captureCtx->Unmap((ID3D11Resource*)stagingTex, 0);
+                }
+            } finally {
+                srcTex->Release();
             }
         } catch (Exception e) {
             DvLog.Error(e, "frame copy failed");
@@ -629,8 +714,11 @@ public sealed class CaptureEngine : IDisposable {
         return string.IsNullOrWhiteSpace(name) ? "player" : name;
     }
 
-    public void Dispose() {
+    public unsafe void Dispose() {
         disposed = true;
         Stop();
+        if (stagingTex != null) { stagingTex->Release(); stagingTex = null; }
+        if (captureCtx != null) { captureCtx->Release(); captureCtx = null; }
+        if (captureDev != null) { captureDev->Release(); captureDev = null; }
     }
 }
