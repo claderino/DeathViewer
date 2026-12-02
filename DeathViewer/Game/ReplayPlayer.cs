@@ -118,6 +118,28 @@ public unsafe class ReplayPlayer : IDisposable {
 
     private DateTime lastPlayRequest = DateTime.MinValue;
 
+    private static unsafe bool[] ClearConditions(byte[] flags) {
+        var saved = new bool[flags.Length];
+        var cond = Service.Condition.Address;
+        if (cond == 0)
+            return saved;
+        for (var i = 0; i < flags.Length; i++) {
+            var p = (bool*)(cond + flags[i]);
+            saved[i] = *p;
+            *p = false;
+        }
+
+        return saved;
+    }
+
+    private static unsafe void RestoreConditions(byte[] flags, bool[] saved) {
+        var cond = Service.Condition.Address;
+        if (cond == 0)
+            return;
+        for (var i = 0; i < flags.Length; i++)
+            *(bool*)(cond + flags[i]) = saved[i];
+    }
+
     /// <summary>Starts playback of the given .dat file through the game's replay system.</summary>
     public bool Play(string path) {
         try {
@@ -147,6 +169,13 @@ public unsafe class ReplayPlayer : IDisposable {
             selectedHeader.localCID = Service.PlayerState.ContentId; // game requires it to match
             SetSavedReplayCids(module, Service.PlayerState.ContentId);
 
+            // Workaround for in-instance playback: the game refuses requestPlayback while
+            // duty-bound condition flags are set. Clear them just for the request - if the
+            // replay starts, the game re-zones us into the replay instance itself; if it
+            // doesn't, restore the flags so nothing is left cleared.
+            var condFlags = new byte[] { 25, 31, 32, 34, 35, 56, 58 }; // Occupied, OccupiedInEvent, OccupiedInQuestEvent, BoundByDuty, OccupiedInCutSceneEvent, BoundByDuty56, WatchingCutscene
+            var savedFlags = ClearConditions(condFlags);
+
             // ARR-style: drive the vanilla ContentsReplaySetting menu agent. Calling
             // requestPlayback directly is refused by the game (returns false) unless the
             // menu state is set up - the agent path runs the game's own flow.
@@ -172,6 +201,9 @@ public unsafe class ReplayPlayer : IDisposable {
 
             if (!started)
                 ContentsReplayModule.requestPlayback.Invoke(module, CustomSlot);
+
+            if (!module->InPlayback)
+                RestoreConditions(condFlags, savedFlags); // refused - put the flags back
 
             DvLog.Info($"DeathViewer: playback requested for {path} (InPlayback={module->InPlayback})");
             if (!module->InPlayback)
