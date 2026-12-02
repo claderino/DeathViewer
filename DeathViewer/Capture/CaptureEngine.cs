@@ -551,15 +551,29 @@ public sealed class CaptureEngine : IDisposable {
             if (size.Width <= 0 || size.Height <= 0 || captureDev == null || captureCtx == null)
                 return;
 
-            // Get the ID3D11Texture2D behind the frame's IDirect3DSurface.
+            // Get the ID3D11Texture2D behind the frame's IDirect3DSurface. The surface is a
+            // WinRT object, so GetObjectForIUnknown on its IUnknown returns an IInspectable
+            // RCW that can't be cast - QueryInterface for the access interface first, then
+            // wrap that raw COM pointer.
             ID3D11Texture2D* srcTex = null;
             var unk = Marshal.GetIUnknownForObject(frame.Surface);
             try {
-                var access = (IDirect3DDxgiInterfaceAccess)Marshal.GetObjectForIUnknown(unk);
-                var iid = IidD3D11Texture2D;
-                var p = access.GetInterface(ref iid);
-                if (p != IntPtr.Zero)
-                    srcTex = (ID3D11Texture2D*)p; // ownership transfers to us
+                var accessGuid = typeof(IDirect3DDxgiInterfaceAccess).GUID;
+                var hrQi = Marshal.QueryInterface(unk, ref accessGuid, out var accessPtr);
+                if (hrQi != 0 || accessPtr == IntPtr.Zero) {
+                    DvLog.Warn("capture: surface has no IDirect3DDxgiInterfaceAccess");
+                    return;
+                }
+
+                try {
+                    var access = (IDirect3DDxgiInterfaceAccess)Marshal.GetObjectForIUnknown(accessPtr);
+                    var iid = IidD3D11Texture2D;
+                    var p = access.GetInterface(ref iid);
+                    if (p != IntPtr.Zero)
+                        srcTex = (ID3D11Texture2D*)p; // ownership transfers to us
+                } finally {
+                    Marshal.Release(accessPtr);
+                }
             } finally {
                 Marshal.Release(unk);
             }

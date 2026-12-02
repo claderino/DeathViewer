@@ -134,21 +134,32 @@ public unsafe class ArrRecorder : IDisposable {
         }
     }
 
-    /// <summary>Called when the in-game Contents Replay setting just flipped ON - if we are already inside a duty, start recording now (the zone-in packet already fired).</summary>
+    /// <summary>Called periodically after login - if we are already inside a whitelisted duty, start recording now (the zone-in packet already fired before the setting was ON).</summary>
     public unsafe void OnReplaySettingEnabled() {
         try {
             var module = Common.ContentsReplayModule;
             if (!Common.IsValid(module) || module == null)
                 return;
-            if ((module->status & 1) == 0)
-                return;
+            var status = module->status;
             var territory = Service.ClientState.TerritoryType;
             var tt = Service.DataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(territory);
             var id = tt?.ContentFinderCondition.RowId ?? 0;
-            if (id == 0)
+            var whitelisted = false;
+            if (id != 0) {
+                var cfc = Service.DataManager.GetExcelSheet<ContentFinderCondition>().GetRowOrDefault(id);
+                whitelisted = cfc != null && WhitelistedContentTypes.Contains(cfc.Value.ContentType.RowId);
+            }
+
+            if (territory != lastKickLogTerritory) {
+                lastKickLogTerritory = territory;
+                DvLog.Info($"replay kick check: territory={territory} content={id} whitelisted={whitelisted} settingOn={ReplaySettingOn()} status=0x{status:X2} isRecording={module->IsRecording}");
+            }
+
+            if (module->IsRecording)
                 return;
-            var cfc = Service.DataManager.GetExcelSheet<ContentFinderCondition>().GetRowOrDefault(id);
-            if (cfc == null || !WhitelistedContentTypes.Contains(cfc.Value.ContentType.RowId))
+            if (!ReplaySettingOn() || (status & 1) == 0)
+                return;
+            if (!whitelisted)
                 return;
             DvLog.Info($"already inside whitelisted content {id} - starting .dat recording now");
             StartRecording(module, id);
@@ -156,6 +167,8 @@ public unsafe class ArrRecorder : IDisposable {
             DvLog.Error(e, "OnReplaySettingEnabled failed");
         }
     }
+
+    private uint lastKickLogTerritory;
 
     private unsafe void StartRecording(ContentsReplayModule* module, uint contentId) {
         // Force the game's duty recorder on for this instance (same as ARealmRecorded).

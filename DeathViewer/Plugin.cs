@@ -154,19 +154,21 @@ public sealed class Plugin : IDalamudPlugin {
     private DateTime lastJanitorRun = DateTime.MinValue;
     private DateTime lastPositionSample = DateTime.MinValue;
     private DateTime lastReplaySettingWarn = DateTime.MinValue;
+    private DateTime lastReplayKick = DateTime.MinValue;
     private bool replayKickDone;
 
     private void OnFrameworkUpdate(IFramework framework) {
-        // Once per login: if we are already inside a duty when the plugin loads/setting is
-        // already ON, no zone-in packet will fire - kick the .dat recorder directly.
-        if (!replayKickDone && Service.ClientState.IsLoggedIn) {
+        // If we are already inside a duty when the plugin loads / the setting is already ON,
+        // no zone-in packet will fire - kick the .dat recorder directly, and keep checking
+        // every few seconds (module status bit may only be set after login settles).
+        if (Service.ClientState.IsLoggedIn && Config.RecordPacketReplay &&
+            (DateTime.UtcNow - lastReplayKick).TotalSeconds >= 5) {
+            lastReplayKick = DateTime.UtcNow;
             replayKickDone = true;
-            if (Config.RecordPacketReplay) {
-                try {
-                    ArrRecorder.OnReplaySettingEnabled();
-                } catch (Exception e) {
-                    DvLog.Error(e, "OnReplaySettingEnabled failed");
-                }
+            try {
+                ArrRecorder.OnReplaySettingEnabled();
+            } catch (Exception e) {
+                DvLog.Error(e, "OnReplaySettingEnabled failed");
             }
         }
 
