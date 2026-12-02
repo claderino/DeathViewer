@@ -33,12 +33,6 @@ public class ConfigWindow : Window {
                 ? $"Recording: ACTIVE ({plugin.Engine.FfmpegPath})"
                 : $"Recording: {(plugin.Engine.LastError ?? "inactive")}");
 
-            var showBar = cfg.ShowToggleBar;
-            if (ImGui.Checkbox("Show in-game toggle bar (record on/off)", ref showBar)) {
-                cfg.ShowToggleBar = showBar;
-                cfg.Save();
-            }
-
             var showDtr = cfg.ShowDtrToggle;
             if (ImGui.Checkbox("Show toggle in the server info bar (DTR bar, top of screen)", ref showDtr)) {
                 cfg.ShowDtrToggle = showDtr;

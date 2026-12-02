@@ -45,7 +45,6 @@ public class Configuration : IPluginConfiguration {
     public int KeepDeaths { get; set; } = 25;
 
     // --- Toggle bar ---
-    public bool ShowToggleBar { get; set; } = true;
     public bool ShowDtrToggle { get; set; } = true;
 
     // --- Packet replay (.dat, ARealmRecorded-style) ---
