@@ -299,7 +299,7 @@ public sealed class CaptureEngine : IDisposable {
         }
     }
 
-    private Task CreateCaptureItemAsync() {
+    private async Task CreateCaptureItemAsync() {
         EnsureComWrappers();
         var cfg = plugin.Config;
         var hwnd = Process.GetCurrentProcess().MainWindowHandle;
@@ -329,6 +329,7 @@ public sealed class CaptureEngine : IDisposable {
                 if (attempt == 1 && mirrorMode) {
                     DvLog.Warn("CreateForWindow rejected the off-screen mirror - bringing it on-screen (bottom-most) and retrying");
                     plugin.Mirror!.BringOnScreen();
+                    await Task.Delay(250); // let the move/show settle before retrying
                 }
 
                 nint ptr = IntPtr.Zero;
@@ -344,7 +345,7 @@ public sealed class CaptureEngine : IDisposable {
                 if (hr >= 0 && ptr != IntPtr.Zero) {
                     item = WinRT.MarshalInspectable<GraphicsCaptureItem>.FromAbi(ptr);
                     Marshal.Release(ptr);
-                    return Task.CompletedTask;
+                    return;
                 }
 
                 if (attempt == 0 && mirrorMode)
@@ -367,7 +368,7 @@ public sealed class CaptureEngine : IDisposable {
         Marshal.Release(ptr2);
         cropX = Math.Max(0, winRect.left - mi.rcMonitor.left);
         cropY = Math.Max(0, winRect.top - mi.rcMonitor.top);
-        return Task.CompletedTask;
+        return;
     }
 
     [StructLayout(LayoutKind.Sequential)]

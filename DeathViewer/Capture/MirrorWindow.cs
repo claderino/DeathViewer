@@ -55,6 +55,7 @@ public sealed unsafe class MirrorWindow : IDisposable {
             return;
         // WGC refuses to capture some fully off-screen windows - park it at (0,0) bottom-most instead.
         SetWindowPos(h, (IntPtr)1 /* HWND_BOTTOM */, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        ShowWindow((HWND)(void*)h, SW.SW_SHOWNOACTIVATE);
     }
 
     public bool Start() {
@@ -128,8 +129,9 @@ public sealed unsafe class MirrorWindow : IDisposable {
 
             // Hidden mode = off-screen (NOT minimized): a minimized window captures at
             // 160x28 via Windows Graphics Capture and presents no frames.
-            const uint WS_EX_TOOLWINDOW = 0x00000080;
-            var exStyle = WS_EX_TOOLWINDOW;
+            // NOTE: no WS_EX_TOOLWINDOW - WGC's CreateForWindow rejects tool windows
+            // with ArgumentException.
+            const uint exStyle = 0;
             var x = CW_USEDEFAULT;
             var y = CW_USEDEFAULT;
             if (startMinimized) {

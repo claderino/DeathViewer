@@ -153,6 +153,7 @@ public sealed class Plugin : IDalamudPlugin {
 
     private DateTime lastJanitorRun = DateTime.MinValue;
     private DateTime lastPositionSample = DateTime.MinValue;
+    private DateTime lastReplaySettingWarn = DateTime.MinValue;
 
     private void OnFrameworkUpdate(IFramework framework) {
         // Sample player positions ~5x/s for the top-down replay (independent of the 2s janitor cadence).
@@ -165,6 +166,18 @@ public sealed class Plugin : IDalamudPlugin {
             return;
         lastJanitorRun = DateTime.UtcNow;
         DvLog.Debug($"framework tick: recording={Engine.IsRunning}, ffmpeg={Engine.FfmpegPath ?? "none"}, playback={ReplayPlayer.InPlayback}");
+
+        // Keep re-asserting the in-game Contents Replay setting while .dat recording is
+        // enabled - the write at plugin load can be too early and not stick.
+        if (Config.RecordPacketReplay && !ArrRecorder.ReplaySettingOn()) {
+            if (ArrRecorder.EnsureReplaySettingOn())
+                DvLog.Info("in-game Contents Replay recording setting is now ON - .dat recording active");
+            else if ((DateTime.UtcNow - lastReplaySettingWarn).TotalSeconds >= 30) {
+                lastReplaySettingWarn = DateTime.UtcNow;
+                DvLog.Warn("Contents Replay setting still reads OFF - .dat recording inactive (use the button in /deathviewer)");
+            }
+        }
+
         Engine.Janitor();
         ArrRecorder.ScanForNewReplays();
         CombatCapture.Cleanup(TimeSpan.FromSeconds(Math.Max(30, Config.BufferSeconds) + 10));

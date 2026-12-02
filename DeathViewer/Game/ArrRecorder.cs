@@ -64,23 +64,32 @@ public unsafe class ArrRecorder : IDisposable {
             // The user asked for .dat recording via the config - turn the game setting on
             // ourselves instead of nagging. The detour still refuses to touch the game's
             // recorder while the setting is OFF, because that crashes the game.
-            if (!ReplaySettingOn()) {
-                try {
-                    Service.GameConfig.Set(UiConfigOption.ContentsReplayEnable, 1u);
-                    DvLog.Info("auto-enabled the in-game Contents Replay recording setting (UiConfig ContentsReplayEnable = 1)");
-                } catch (Exception e) {
-                    DvLog.Warn($"could not auto-enable the Contents Replay setting: {e.Message}");
-                }
-            }
-
-            WarnIfReplaySettingOff();
+            // (Plugin re-asserts this periodically - at plugin load the game config
+            // may not be writable yet and the write does not stick.)
+            if (EnsureReplaySettingOn())
+                DvLog.Info("in-game Contents Replay recording setting is ON");
+            else
+                WarnIfReplaySettingOff();
         } catch (Exception e) {
             DvLog.Error(e, "failed to initialize packet replay recording");
         }
     }
 
-    private static bool ReplaySettingOn() =>
+    internal static bool ReplaySettingOn() =>
         Service.GameConfig.TryGet(UiConfigOption.ContentsReplayEnable, out uint v) && v != 0;
+
+    /// <summary>Writes the in-game Contents Replay setting to ON (idempotent). Returns true if it reads back ON.</summary>
+    internal static bool EnsureReplaySettingOn() {
+        if (ReplaySettingOn())
+            return true;
+        try {
+            Service.GameConfig.Set(UiConfigOption.ContentsReplayEnable, 1u);
+        } catch (Exception e) {
+            DvLog.Warn($"could not set Contents Replay setting: {e.Message}");
+        }
+
+        return ReplaySettingOn();
+    }
 
     private static void WarnIfReplaySettingOff() {
         if (!ReplaySettingOn())
