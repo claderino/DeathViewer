@@ -102,6 +102,11 @@ public class ReplayWindow : Window {
                 plugin.ReplayPlayer.Play(latestDat);
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(latestDat);
+            ImGui.SameLine();
+            if (ImGui.Button("▶ .dat in 2nd client"))
+                plugin.ReplayPlayer.PlayInSeparateClient(latestDat);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Stage this .dat as replay slot 1 and launch a separate game client to play it natively there (main client untouched, works even inside the duty)");
         } else {
             ImGui.BeginDisabled();
             ImGui.Button("▶ Play .dat (ARR-style)");

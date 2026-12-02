@@ -118,6 +118,48 @@ public unsafe class ReplayPlayer : IDisposable {
 
     private DateTime lastPlayRequest = DateTime.MinValue;
 
+    /// <summary>
+    /// Plays a .dat in a SEPARATE game client: copies the file into the game's replay folder
+    /// as slot 0 for the current character (backing up any existing slot file) and launches a
+    /// second ffxiv_dx11.exe. The replay then appears in that client's Main Menu -> Duty Replay
+    /// list and plays natively there - the main client (even inside the duty) is untouched.
+    /// </summary>
+    public bool PlayInSeparateClient(string path) {
+        try {
+            if (!File.Exists(path)) {
+                Service.ChatGui.PrintError($"[DeathViewer] File not found: {path}");
+                return false;
+            }
+
+            var cid = Service.PlayerState.ContentId;
+            var folder = ArrRecorder.ReplayFolder;
+            Directory.CreateDirectory(folder);
+            var slotPath = Path.Combine(folder, $"FFXIV_{cid:X16}_000.dat");
+            if (File.Exists(slotPath))
+                File.Copy(slotPath, slotPath + ".DeathViewerBak", overwrite: true);
+            File.Copy(path, slotPath, overwrite: true);
+            DvLog.Info($"staged {path} as replay slot file {slotPath}");
+
+            var exe = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName;
+            if (string.IsNullOrEmpty(exe) || !exe.EndsWith("ffxiv_dx11.exe", StringComparison.OrdinalIgnoreCase)) {
+                Service.ChatGui.PrintError($"[DeathViewer] Could not locate ffxiv_dx11.exe (got '{exe}') - launch the second client manually; the replay is staged as slot 1.");
+                return false;
+            }
+
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(exe),
+            });
+            Service.ChatGui.Print($"[DeathViewer] Second game client launched with the replay staged as slot 1 - log in there and open Main Menu -> Duty Replay. (Your current slot-1 replay was backed up to .DeathViewerBak)");
+            DvLog.Info("launched second game client for .dat playback");
+            return true;
+        } catch (Exception e) {
+            DvLog.Error(e, "PlayInSeparateClient failed");
+            Service.ChatGui.PrintError($"[DeathViewer] Failed to launch second client: {e.Message}");
+            return false;
+        }
+    }
+
     private static unsafe bool[] ClearConditions(byte[] flags) {
         var saved = new bool[flags.Length];
         var cond = Service.Condition.Address;
@@ -189,6 +231,8 @@ public unsafe class ReplayPlayer : IDisposable {
                     ? Service.GameGui.FindAgentInterface("ContentsReplaySetting").Address
                     : 0;
                 DvLog.Info($"playback: delegate={(displaySelectedDutyRecording != null)} agent=0x{agent:X}");
+                if (agent == 0)
+                    Service.ChatGui.PrintError("[DeathViewer] The game's replay-menu agent doesn't exist yet - open Main Menu -> Duty Replay once this session (or use 'Play .dat in 2nd client'), then click Play again.");
                 if (agent != 0) {
                     var prevHeader = module->savedReplayHeaders[0];
                     module->savedReplayHeaders[0] = selectedHeader;
