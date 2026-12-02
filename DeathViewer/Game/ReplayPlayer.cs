@@ -146,12 +146,28 @@ public unsafe class ReplayPlayer : IDisposable {
                 return false;
             }
 
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) {
-                UseShellExecute = true,
-                WorkingDirectory = Path.GetDirectoryName(exe),
-            });
-            Service.ChatGui.Print($"[DeathViewer] Second game client launched with the replay staged as slot 1 - log in there and open Main Menu -> Duty Replay. (Your current slot-1 replay was backed up to .DeathViewerBak)");
-            DvLog.Info("launched second game client for .dat playback");
+            var gameDir = Path.GetDirectoryName(exe)!;
+            // ffxiv_dx11.exe refuses direct launches ("launch using the ffxivboot.exe file") -
+            // prefer boot\ffxivboot.exe (the normal entry point, opens login), otherwise reuse
+            // the current process's own command line (carries the session ticket).
+            var bootExe = Path.Combine(gameDir, "boot", "ffxivboot.exe");
+            if (File.Exists(bootExe)) {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(bootExe) {
+                    UseShellExecute = true,
+                    WorkingDirectory = Path.GetDirectoryName(bootExe),
+                });
+                DvLog.Info($"launched second client via {bootExe}");
+            } else {
+                var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1)
+                    .Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, args) {
+                    UseShellExecute = true,
+                    WorkingDirectory = gameDir,
+                });
+                DvLog.Info($"launched second client via {exe} with the current session args");
+            }
+
+            Service.ChatGui.Print("[DeathViewer] Second game client launched with the replay staged as slot 1 - log in there and open Main Menu -> Duty Replay. (Your current slot-1 replay was backed up to .DeathViewerBak)");
             return true;
         } catch (Exception e) {
             DvLog.Error(e, "PlayInSeparateClient failed");
