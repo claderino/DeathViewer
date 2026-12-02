@@ -1,0 +1,231 @@
+using System.Runtime.InteropServices;
+using Dalamud.Hooking;
+using Hypostasis;
+using Hypostasis.Game.Structures;
+
+namespace DeathViewer.Game;
+
+/// <summary>
+/// Native playback of ARR-style .dat packet replays, using the game's own
+/// ContentsReplayModule (minimal port of ARealmRecorded's ReplayManager path):
+/// hook requestPlayback to swap in our file's header, feed data segments from the
+/// loaded file via the GetReplayDataSegment hook, and load/unload on the playback
+/// begin/end actor-control packet (opcode 931).
+/// </summary>
+public unsafe class ReplayPlayer : IDisposable {
+    private const byte CustomSlot = 100;
+
+    private readonly Plugin plugin;
+    private bool initialized;
+    private FFXIVReplay* loadedReplay;
+    private FFXIVReplay.Header selectedHeader;
+    private string? selectedPath;
+
+    private Hook<ContentsReplayModule.RequestPlaybackDelegate>? requestPlaybackHook;
+    private Hook<ContentsReplayModule.ReceiveActorControlPacketDelegate>? receiveActorControlHook;
+    private Hook<ContentsReplayModule.InitializeRecordingDelegate>? playbackUpdateHook;
+    private Hook<ContentsReplayModule.GetReplayDataSegmentDelegate>? getSegmentHook;
+    private AsmPatch? segmentRedirectPatch;
+
+    // Seek-speed patches (same as ARealmRecorded)
+    private readonly AsmPatch removeProcessingLimitPatch = new("41 FF C7 48 39 43 38", [0x90, 0x90, 0x90], true);
+    private readonly AsmPatch removeProcessingLimitPatch2 = new("0F 87 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 33 F6", [0x90, 0x90, 0x90, 0x90, 0x90, 0x90]);
+    private readonly AsmPatch forceFastForwardPatch = new("0F 83 ?? ?? ?? ?? 41 0F B7 46 02 4D 8D 46 0C", [0x90, 0x90, 0x90, 0x90, 0x90, 0x90]);
+
+    public ReplayPlayer(Plugin plugin) {
+        this.plugin = plugin;
+    }
+
+    public bool InPlayback {
+        get {
+            var module = Common.ContentsReplayModule;
+            return module != null && module->InPlayback;
+        }
+    }
+
+    public void Initialize() {
+        if (initialized)
+            return;
+        if (!Common.IsValid(Common.ContentsReplayModule)) {
+            Service.PluginLog.Warning("DeathViewer: ContentsReplayModule not valid - .dat playback disabled.");
+            return;
+        }
+
+        ContentsReplayModule.requestPlayback.CreateHook(RequestPlaybackDetour);
+        requestPlaybackHook = ContentsReplayModule.requestPlayback.Hook;
+        requestPlaybackHook?.Enable();
+        ContentsReplayModule.receiveActorControlPacket.CreateHook(ReceiveActorControlPacketDetour);
+        receiveActorControlHook = ContentsReplayModule.receiveActorControlPacket.Hook;
+        receiveActorControlHook?.Enable();
+        ContentsReplayModule.playbackUpdate.CreateHook(PlaybackUpdateDetour);
+        playbackUpdateHook = ContentsReplayModule.playbackUpdate.Hook;
+        playbackUpdateHook?.Enable();
+
+        // Redirect the game's GetReplayDataSegment call to our hook (same trick as ARealmRecorded).
+        var address = Service.SigScanner.ScanModule("48 39 43 38 0F 83 ?? ?? ?? ?? 48 8B 4B 30");
+        var functionAddress = ContentsReplayModule.onLogin.Address;
+        getSegmentHook = Service.GameInteropProvider.HookFromAddress<ContentsReplayModule.GetReplayDataSegmentDelegate>(functionAddress, GetReplayDataSegmentDetour);
+        segmentRedirectPatch = new AsmPatch(address, [
+            0x48, 0x8B, 0xCB, // mov rcx, rbx
+            0xE8, .. BitConverter.GetBytes((int)(functionAddress - (address + 0x8))), // call onLogin (hooked)
+            0x4C, 0x8B, 0xF0, // mov r14, rax
+            0xEB, 0x3A, // jmp
+            0x90,
+        ], true);
+        getSegmentHook.Enable();
+        initialized = true;
+        Service.PluginLog.Information("DeathViewer: native .dat playback ready.");
+    }
+
+    /// <summary>Starts playback of the given .dat file through the game's replay system.</summary>
+    public bool Play(string path) {
+        try {
+            if (!initialized) {
+                Service.ChatGui.PrintError("[DeathViewer] Native playback is unavailable (ARealmRecorded is driving replays) - use 'Copy to ARR' and play it there.");
+                return false;
+            }
+
+            var module = Common.ContentsReplayModule;
+            if (module == null)
+                return false;
+            var replay = ReadReplay(path);
+            if (replay == null) {
+                Service.ChatGui.PrintError($"[DeathViewer] Could not read replay file: {path}");
+                return false;
+            }
+
+            UnloadReplay();
+            loadedReplay = replay;
+            selectedPath = path;
+            selectedHeader = replay->header;
+            selectedHeader.localCID = Service.PlayerState.ContentId; // game requires it to match
+            SetSavedReplayCids(module, Service.PlayerState.ContentId);
+
+            ContentsReplayModule.requestPlayback.Invoke(module, CustomSlot);
+            Service.PluginLog.Information($"DeathViewer: playback requested for {path}");
+            return true;
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, "DeathViewer: failed to start playback");
+            return false;
+        }
+    }
+
+    private Bool RequestPlaybackDetour(ContentsReplayModule* module, byte slot) {
+        var customSlot = slot == CustomSlot;
+        FFXIVReplay.Header prevHeader = new();
+        if (customSlot) {
+            slot = 0;
+            prevHeader = module->savedReplayHeaders[0];
+            module->savedReplayHeaders[0] = selectedHeader;
+        }
+
+        var ret = ContentsReplayModule.requestPlayback.Original(module, slot);
+
+        if (customSlot)
+            module->savedReplayHeaders[0] = prevHeader;
+        return ret;
+    }
+
+    private void ReceiveActorControlPacketDetour(ContentsReplayModule* module, uint gameObjectId, nint packet) {
+        ContentsReplayModule.receiveActorControlPacket.Original(module, gameObjectId, packet);
+        try {
+            if (*(ushort*)packet != 931)
+                return;
+            if (*(Bool*)(packet + 4))
+                LoadReplay(selectedPath ?? Path.Combine(ArrRecorder.ReplayFolder, $"FFXIV_{Service.PlayerState.ContentId:X16}_{module->currentReplaySlot:D3}.dat"));
+            else
+                UnloadReplay();
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, "DeathViewer: error in ReceiveActorControlPacket detour");
+        }
+    }
+
+    private void PlaybackUpdateDetour(ContentsReplayModule* module) {
+        getSegmentHook?.Enable();
+        ContentsReplayModule.playbackUpdate.Original(module);
+        getSegmentHook?.Disable();
+
+        if (!module->InPlayback || loadedReplay == null)
+            return;
+
+        module->dataLoadType = 0;
+        module->dataOffset = 0;
+    }
+
+    private FFXIVReplay.DataSegment* GetReplayDataSegmentDetour(ContentsReplayModule* module) {
+        if (loadedReplay == null)
+            return null;
+
+        // Keep seeking snappy (same patches as ARealmRecorded).
+        if (module->seekDelta >= 100)
+            removeProcessingLimitPatch2.Disable();
+        else
+            removeProcessingLimitPatch2.Enable();
+
+        return loadedReplay->GetDataSegment((uint)module->overallDataOffset);
+    }
+
+    private bool LoadReplay(string path) {
+        var replay = ReadReplay(path);
+        if (replay == null)
+            return false;
+        UnloadReplay();
+        loadedReplay = replay;
+        var module = Common.ContentsReplayModule;
+        if (module != null) {
+            module->replayHeader = replay->header;
+            module->chapters = replay->chapters;
+            module->dataLoadType = 0;
+        }
+
+        return true;
+    }
+
+    private void UnloadReplay() {
+        if (loadedReplay == null)
+            return;
+        Marshal.FreeHGlobal((nint)loadedReplay);
+        loadedReplay = null;
+        selectedPath = null;
+    }
+
+    private static void SetSavedReplayCids(ContentsReplayModule* module, ulong cid) {
+        if (module->savedReplayHeaders == null)
+            return;
+        for (var i = 0; i < 3; i++) {
+            var header = module->savedReplayHeaders[i];
+            if (!header.IsValid)
+                continue;
+            header.localCID = cid;
+            module->savedReplayHeaders[i] = header;
+        }
+    }
+
+    private static FFXIVReplay* ReadReplay(string path) {
+        try {
+            using var fs = File.OpenRead(path);
+            var ptr = Marshal.AllocHGlobal((int)fs.Length);
+            _ = fs.Read(new Span<byte>((void*)ptr, (int)fs.Length));
+            return (FFXIVReplay*)ptr;
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, $"DeathViewer: failed to read replay {path}");
+            return null;
+        }
+    }
+
+    public void Dispose() {
+        try {
+            requestPlaybackHook?.Dispose();
+            receiveActorControlHook?.Dispose();
+            playbackUpdateHook?.Dispose();
+            getSegmentHook?.Dispose();
+            segmentRedirectPatch?.Dispose();
+            removeProcessingLimitPatch.Dispose();
+            removeProcessingLimitPatch2.Dispose();
+            forceFastForwardPatch.Dispose();
+            UnloadReplay();
+        } catch {
+            // ignored
+        }
+    }
+}

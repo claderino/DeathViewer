@@ -93,6 +93,7 @@ public class RecordingsWindow : Window {
         ImGui.Separator();
         DrawDatSection(dir);
 
+
         ImGui.Separator();
         ImGui.TextWrapped("Share a death video with your party by sending them the mp4. " +
                             "The .dat packet replays can be played back in ARealmRecorded — use the party camera panel " +
@@ -102,7 +103,7 @@ public class RecordingsWindow : Window {
             OpenArrFolder();
     }
 
-    private static void DrawDatSection(string dir) {
+    private void DrawDatSection(string dir) {
         ImGui.Text("Packet replays (.dat):");
         string[] dats;
         try {
@@ -118,6 +119,9 @@ public class RecordingsWindow : Window {
 
         foreach (var f in dats.Take(20)) {
             ImGui.Text(Path.GetFileName(f));
+            ImGui.SameLine();
+            if (ImGui.Button($"▶ Play##{f}"))
+                plugin.ReplayPlayer.Play(f);
             ImGui.SameLine();
             if (ImGui.Button($"Copy to ARR##{f}")) {
                 var target = ArrReplayFolder;

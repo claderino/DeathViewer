@@ -26,9 +26,13 @@ reported, DeathViewer prints clickable chat links next to it:
   resulting `.dat` files into the output folder. If ARealmRecorded is loaded, it drives
   the recording instead and DeathViewer just collects the files. Play the `.dat` back in
   ARealmRecorded.
+- **Native `.dat` playback**: each `.dat` in the recordings window has a **▶ Play** button
+  that starts playback through the game's own replay system (ported from ARealmRecorded's
+  ReplayManager — no ARR needed; if ARR is loaded it keeps driving replays instead).
+  When playback starts, the **party camera panel opens automatically**.
 - **Party camera panel** (`/dv party`): clickable party list — click a player (or 🎥) to
   swing the camera to them via idle cam, or GPose to click any character in the viewport.
-  Works live and during ARR playback of a DeathViewer-recorded `.dat` (every party member
+  Works live and during playback of a DeathViewer-recorded `.dat` (every party member
   is in the packet log, so no need for their .dat to view your own recording from their
   position). To see a fight from a perspective your client never saw, that player still
   needs to share their own `.dat`/mp4.

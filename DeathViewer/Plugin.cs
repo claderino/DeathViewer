@@ -18,6 +18,8 @@ public sealed class Plugin : IDalamudPlugin {
     internal CaptureEngine Engine { get; }
     internal DeathNotifier Notifier { get; }
     internal ArrRecorder ArrRecorder { get; }
+    internal ReplayPlayer ReplayPlayer { get; }
+    private bool wasInPlayback;
 
     internal ConfigWindow ConfigWindow { get; }
     internal ReplayWindow ReplayWindow { get; }
@@ -43,8 +45,12 @@ public sealed class Plugin : IDalamudPlugin {
 
         Engine = new CaptureEngine(this);
         ArrRecorder = new ArrRecorder(this);
-        if (Config.RecordPacketReplay)
+        ReplayPlayer = new ReplayPlayer(this);
+        if (Config.RecordPacketReplay) {
             ArrRecorder.Initialize();
+            if (!Config.SkipPacketReplayIfArrLoaded || !ArrRecorder.ArrLoaded)
+                ReplayPlayer.Initialize();
+        }
 
         ConfigWindow = new ConfigWindow(this);
         ReplayWindow = new ReplayWindow(this);
@@ -134,6 +140,15 @@ public sealed class Plugin : IDalamudPlugin {
         ArrRecorder.ScanForNewReplays();
         CombatCapture.Cleanup(TimeSpan.FromSeconds(Math.Max(30, Config.BufferSeconds) + 10));
         UpdateDtrEntry();
+
+        // Auto-open the party camera panel when a .dat playback starts.
+        var inPlayback = ReplayPlayer.InPlayback;
+        if (inPlayback && !wasInPlayback) {
+            PartyPanel.IsOpen = true;
+            Service.ChatGui.Print("[DeathViewer] Replay playback started - party camera panel opened (/dv party).");
+        }
+
+        wasInPlayback = inPlayback;
     }
 
     private void OnCommand(string command, string arguments) {
@@ -187,5 +202,6 @@ public sealed class Plugin : IDalamudPlugin {
         Notifier.Dispose();
         Engine.Dispose();
         ArrRecorder.Dispose();
+        ReplayPlayer.Dispose();
     }
 }
