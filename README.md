@@ -41,7 +41,7 @@ The `latest` GitHub release is overwritten on every push to `main` by
 
 | Option | Default | Description |
 | --- | --- | --- |
-| Record continuously | on | Rolling buffer; start/stop with `/dv record on|off` |
+| Record continuously | on | Rolling buffer; start/stop with `/dv record on|off`, the DTR / server info bar entry (`● REC` / `○ DV`, top of the game window), or the plugin's own toggle bar |
 | Buffer length | 30 s | How much video is kept per death |
 | Capture FPS | 30 | Frame rate fed to the encoder |
 | Quality (CRF) | 23 | x264 CRF, lower = better/bigger |
