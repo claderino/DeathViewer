@@ -431,17 +431,13 @@ public sealed class CaptureEngine : IDisposable {
 
     private void StartFfmpeg() {
         var cfg = plugin.Config;
+        var scale = Math.Clamp(cfg.ScalePercent, 10, 100) / 100.0;
         var vf = string.Empty;
-        if (cropX != 0 || cropY != 0) {
-            // monitor capture: full-size frames come in, crop to the window and scale in ffmpeg
-            var scale = Math.Clamp(cfg.ScalePercent, 10, 100) / 100.0;
+        if (cropX != 0 || cropY != 0)
             vf = $"crop={Math.Max(1, width - cropX)}:{Math.Max(1, height - cropY)}:{cropX}:{cropY},";
-            // libx264 needs even dimensions - round down to even after scaling.
-            vf += $"scale=trunc(iw*{scale}/2)*2:trunc(ih*{scale}/2)*2:flags=lanczos";
-        }
-        // window capture: the frame pool already delivers frames at ffmpegW x ffmpegH
-        // (GPU-side scaling), so no video filter is needed.
-        var vfArg = vf.Length > 0 ? $"-vf \"{vf}\" " : string.Empty;
+        // libx264 needs even dimensions - round down to even after scaling.
+        vf += $"scale=trunc(iw*{scale}/2)*2:trunc(ih*{scale}/2)*2:flags=lanczos";
+        var vfArg = $"-vf \"{vf}\" ";
         var segPattern = Path.Combine(segDir, "seg%05d.mp4").Replace('\\', '/');
         // -use_wallclock_as_timestamps: rawvideo pipe input has no timestamps, so without
         // this ffmpeg assumes a constant -r rate. If WGC delivers frames slower than that
@@ -511,13 +507,11 @@ public sealed class CaptureEngine : IDisposable {
     private readonly SemaphoreSlim frameGate = new(4, 4);
 
     private (int w, int h, Windows.Graphics.SizeInt32 size) ComputePoolSize() {
-        var cfg = plugin.Config;
-        if (cfg.CaptureSource == CaptureSourceMode.Display || cropX != 0 || cropY != 0)
-            return (width, height, new Windows.Graphics.SizeInt32 { Width = width, Height = height });
-        var scale = Math.Clamp(cfg.ScalePercent, 10, 100) / 100.0;
-        var w = Math.Max(2, (int)(width * scale) / 2 * 2);
-        var h = Math.Max(2, (int)(height * scale) / 2 * 2);
-        return (w, h, new Windows.Graphics.SizeInt32 { Width = w, Height = h });
+        // NOTE: the frame pool's size parameter does NOT scale captured frames - frames
+        // always arrive at the capture item's full size, and telling ffmpeg a smaller -s
+        // just crops/garbles the picture. Always capture full size; scaling happens in
+        // ffmpeg's vf chain instead.
+        return (width, height, new Windows.Graphics.SizeInt32 { Width = width, Height = height });
     }
 
     private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args) {
