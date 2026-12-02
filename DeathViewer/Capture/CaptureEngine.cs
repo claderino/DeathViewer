@@ -238,7 +238,7 @@ public sealed class CaptureEngine : IDisposable {
             var hr2 = CreateDirect3D11DeviceFromDXGIDevice((IntPtr)dxgi, out var ptr);
             if (hr2 < 0 || ptr == IntPtr.Zero)
                 throw new InvalidOperationException($"CreateDirect3D11DeviceFromDXGIDevice failed: 0x{hr2:X8}");
-            winrtDevice = (IDirect3DDevice)Marshal.GetObjectForIUnknown(ptr);
+            winrtDevice = WinRT.MarshalInspectable<IDirect3DDevice>.FromAbi(ptr);
             Marshal.Release(ptr);
         } finally {
             if (dxgi != null)
@@ -258,7 +258,7 @@ public sealed class CaptureEngine : IDisposable {
         if (cfg.CaptureSource != CaptureSourceMode.Display) {
             var hr = interop.CreateForWindow(hwnd, ref iid, out var ptr);
             if (hr >= 0 && ptr != IntPtr.Zero) {
-                item = (GraphicsCaptureItem)Marshal.GetObjectForIUnknown(ptr);
+                item = WinRT.MarshalInspectable<GraphicsCaptureItem>.FromAbi(ptr);
                 Marshal.Release(ptr);
                 return Task.CompletedTask;
             }
@@ -274,7 +274,7 @@ public sealed class CaptureEngine : IDisposable {
         var hr2 = interop.CreateForMonitor(hmon, ref iid, out var ptr2);
         if (hr2 < 0 || ptr2 == IntPtr.Zero)
             throw new InvalidOperationException($"Could not create a capture item: 0x{(uint)hr2:X8}");
-        item = (GraphicsCaptureItem)Marshal.GetObjectForIUnknown(ptr2);
+        item = WinRT.MarshalInspectable<GraphicsCaptureItem>.FromAbi(ptr2);
         Marshal.Release(ptr2);
         cropX = Math.Max(0, winRect.left - mi.rcMonitor.left);
         cropY = Math.Max(0, winRect.top - mi.rcMonitor.top);
