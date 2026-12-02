@@ -508,110 +508,33 @@ public sealed class CaptureEngine : IDisposable {
             // Drop the frame only if the previous one is still being processed.
             if (!frameGate.Wait(0))
                 return;
-            ProcessFrame(sender);
+            _ = ProcessFrameAsync(sender);
         } catch (Exception e) {
             DvLog.Error(e, "frame dispatch failed");
         }
     }
 
-    private unsafe void EnsureStaging(int w, int h) {
-        if (stagingTex != null && stagingW == w && stagingH == h)
-            return;
-        if (stagingTex != null) { stagingTex->Release(); stagingTex = null; }
-        var desc = new D3D11_TEXTURE2D_DESC {
-            Width = (uint)w,
-            Height = (uint)h,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = DXGI_FORMAT.DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc = new DXGI_SAMPLE_DESC(1, 0),
-            Usage = D3D11_USAGE.D3D11_USAGE_STAGING,
-            BindFlags = 0,
-            CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ,
-        };
-        ID3D11Texture2D* newTex = null;
-        if (FAILED(captureDev->CreateTexture2D(&desc, null, &newTex))) {
-            DvLog.Warn($"capture: staging texture creation failed ({w}x{h})");
-            return;
-        }
-
-        stagingTex = newTex;
-
-        stagingW = w;
-        stagingH = h;
-        frameBuf = new byte[w * h * 4];
-    }
-
-    private unsafe void ProcessFrame(Direct3D11CaptureFramePool sender) {
+    // Frame readback via SoftwareBitmap (the direct ID3D11Texture2D/QI path is unreliable
+    // across WinRT projections - it failed with InvalidCastException / missing
+    // IDirect3DDxgiInterfaceAccess on real systems). Wall-clock PTS in ffmpeg keeps the
+    // duration correct even if the frame gate drops frames under load.
+    private async Task ProcessFrameAsync(Direct3D11CaptureFramePool sender) {
         try {
             using var frame = sender.TryGetNextFrame();
             if (frame == null)
                 return;
+            using var bitmap = await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface, BitmapAlphaMode.Ignore);
             var size = frame.ContentSize;
-            if (size.Width <= 0 || size.Height <= 0 || captureDev == null || captureCtx == null)
-                return;
-
-            // Get the ID3D11Texture2D behind the frame's IDirect3DSurface. The surface is a
-            // WinRT object, so GetObjectForIUnknown on its IUnknown returns an IInspectable
-            // RCW that can't be cast - QueryInterface for the access interface first, then
-            // wrap that raw COM pointer.
-            ID3D11Texture2D* srcTex = null;
-            var unk = Marshal.GetIUnknownForObject(frame.Surface);
-            try {
-                var accessGuid = typeof(IDirect3DDxgiInterfaceAccess).GUID;
-                var hrQi = Marshal.QueryInterface(unk, ref accessGuid, out var accessPtr);
-                if (hrQi != 0 || accessPtr == IntPtr.Zero) {
-                    DvLog.Warn("capture: surface has no IDirect3DDxgiInterfaceAccess");
+            var buffer = new Windows.Storage.Streams.Buffer((uint)(size.Width * size.Height * 4));
+            bitmap.CopyToBuffer(buffer);
+            using var reader = DataReader.FromBuffer(buffer);
+            var bytes = new byte[buffer.Length];
+            reader.ReadBytes(bytes);
+            lock (sync) {
+                if (!running || ffmpegStdin == null || ffmpeg is not { HasExited: false })
                     return;
-                }
-
-                try {
-                    var access = (IDirect3DDxgiInterfaceAccess)Marshal.GetObjectForIUnknown(accessPtr);
-                    var iid = IidD3D11Texture2D;
-                    var p = access.GetInterface(ref iid);
-                    if (p != IntPtr.Zero)
-                        srcTex = (ID3D11Texture2D*)p; // ownership transfers to us
-                } finally {
-                    Marshal.Release(accessPtr);
-                }
-            } finally {
-                Marshal.Release(unk);
-            }
-
-            if (srcTex == null)
-                return;
-
-            try {
-                EnsureStaging(size.Width, size.Height);
-                if (stagingTex == null || frameBuf == null)
-                    return;
-                captureCtx->CopyResource((ID3D11Resource*)stagingTex, (ID3D11Resource*)srcTex);
-                D3D11_MAPPED_SUBRESOURCE mapped;
-                if (FAILED(captureCtx->Map((ID3D11Resource*)stagingTex, 0, D3D11_MAP.D3D11_MAP_READ, 0, &mapped)))
-                    return;
-                try {
-                    var rowBytes = stagingW * 4;
-                    var buf = frameBuf;
-                    if (mapped.RowPitch == rowBytes) {
-                        Marshal.Copy((IntPtr)mapped.pData, buf, 0, buf.Length);
-                    } else {
-                        for (var y = 0; y < stagingH; y++) {
-                            var rowPtr = new IntPtr((long)mapped.pData + (long)y * mapped.RowPitch);
-                            Marshal.Copy(rowPtr, buf, y * rowBytes, rowBytes);
-                        }
-                    }
-
-                    lock (sync) {
-                        if (!running || ffmpegStdin == null || ffmpeg is not { HasExited: false })
-                            return;
-                        ffmpegStdin.Write(buf, 0, buf.Length);
-                        ffmpegStdin.Flush();
-                    }
-                } finally {
-                    captureCtx->Unmap((ID3D11Resource*)stagingTex, 0);
-                }
-            } finally {
-                srcTex->Release();
+                ffmpegStdin.Write(bytes, 0, bytes.Length);
+                ffmpegStdin.Flush();
             }
         } catch (Exception e) {
             DvLog.Error(e, "frame copy failed");

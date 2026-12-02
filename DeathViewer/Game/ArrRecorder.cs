@@ -108,15 +108,16 @@ public unsafe class ArrRecorder : IDisposable {
             var id = module->initZonePacket.contentFinderCondition;
             DvLog.Info($"zone-in packet: settingOn={settingOn} status=0x{status:X2} content={id}");
 
-            // Never touch the game's recorder while its setting is off or the module
-            // isn't ready (status bit 0, same guard ARealmRecorded uses) - driving it
-            // then crashes the game on zone-in. NOTE: we deliberately do NOT apply
+            // Never touch the game's recorder while its setting is off - driving it then
+            // crashes the game on zone-in. NOTE: we deliberately do NOT apply
             // ARealmRecorded's ASM patches here (alwaysRecord / record-ready toast /
             // replayable-content check): on current builds those byte patterns can
             // match the wrong code and corrupt the zone-in handler (0xc0000005).
             // With the in-game setting ON the game's own checks pass for duties.
-            if (!settingOn || (status & 1) == 0) {
-                DvLog.Info($"zone-in packet: skipping recorder (settingOn={settingOn}, status=0x{status:X2})");
+            // (ARealmRecorded's extra status&1 guard is not used: on current builds the
+            // status byte reads 0x00 at zone-in and would block recording forever.)
+            if (!settingOn) {
+                DvLog.Info($"zone-in packet: skipping recorder (setting OFF, status=0x{status:X2})");
                 return;
             }
 
@@ -157,7 +158,7 @@ public unsafe class ArrRecorder : IDisposable {
 
             if (module->IsRecording)
                 return;
-            if (!ReplaySettingOn() || (status & 1) == 0)
+            if (!ReplaySettingOn())
                 return;
             if (!whitelisted)
                 return;
