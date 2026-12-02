@@ -12,6 +12,8 @@ using DeathViewer.UI;
 namespace DeathViewer;
 
 public sealed class Plugin : IDalamudPlugin {
+    internal static Plugin? Instance { get; private set; }
+
     public Configuration Config { get; }
 
     internal CombatEventCapture CombatCapture { get; }
@@ -34,8 +36,10 @@ public sealed class Plugin : IDalamudPlugin {
 
     public Plugin(IDalamudPluginInterface pluginInterface) {
         Service.Initialize(pluginInterface);
+        Instance = this;
 
         Config = pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        DvLog.ApplyLevel();
 
         Notifier = new DeathNotifier(this);
         Notifier.Initialize();
@@ -87,7 +91,7 @@ public sealed class Plugin : IDalamudPlugin {
             dtrEntry.Tooltip = new SeString(new TextPayload("DeathViewer: click to start/stop the recording buffer"));
             dtrEntry.Shown = Config.ShowDtrToggle;
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: failed to create DTR bar entry");
+            DvLog.Error(e, "DeathViewer: failed to create DTR bar entry");
         }
     }
 
@@ -114,12 +118,12 @@ public sealed class Plugin : IDalamudPlugin {
             Config.RecordingEnabled = false;
             Config.Save();
             Engine.Stop();
-            Service.PluginLog.Information("DeathViewer: recording stopped");
+            DvLog.Info("DeathViewer: recording stopped");
         } else {
             Config.RecordingEnabled = true;
             Config.Save();
             _ = Engine.StartAsync();
-            Service.PluginLog.Information("DeathViewer: recording started");
+            DvLog.Info("DeathViewer: recording started");
         }
 
         UpdateDtrEntry();
@@ -136,6 +140,7 @@ public sealed class Plugin : IDalamudPlugin {
         if ((DateTime.UtcNow - lastJanitorRun).TotalSeconds < 2)
             return;
         lastJanitorRun = DateTime.UtcNow;
+        DvLog.Debug($"framework tick: recording={Engine.IsRunning}, ffmpeg={Engine.FfmpegPath ?? "none"}, playback={ReplayPlayer.InPlayback}");
         Engine.Janitor();
         ArrRecorder.ScanForNewReplays();
         CombatCapture.Cleanup(TimeSpan.FromSeconds(Math.Max(30, Config.BufferSeconds) + 10));

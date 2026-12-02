@@ -12,7 +12,7 @@ public static class FfmpegLocator {
         if (!string.IsNullOrWhiteSpace(configured)) {
             if (File.Exists(configured))
                 return configured;
-            Service.PluginLog.Warning($"DeathViewer: configured ffmpeg path does not exist: {configured}");
+            DvLog.Warn($"DeathViewer: configured ffmpeg path does not exist: {configured}");
         }
 
         if (IsUsable("ffmpeg"))
@@ -73,7 +73,7 @@ public static class FfmpegLocator {
         try {
             Directory.CreateDirectory(dir);
             var zipPath = Path.Combine(dir, "ffmpeg.zip");
-            Service.PluginLog.Information("DeathViewer: downloading ffmpeg (this can take a moment)...");
+            DvLog.Info("DeathViewer: downloading ffmpeg (this can take a moment)...");
             using (var http = new HttpClient())
             using (var resp = await http.GetAsync(DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
             {
@@ -92,7 +92,7 @@ public static class FfmpegLocator {
             File.Copy(exe, dest, overwrite: true);
             return dest;
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: ffmpeg download failed");
+            DvLog.Error(e, "DeathViewer: ffmpeg download failed");
             return null;
         }
     }

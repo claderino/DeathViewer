@@ -30,6 +30,7 @@ public class DeathNotifier {
     }
 
     public void OnDeath(DeathRecord death) {
+        DvLog.Info($"Death detected: {death.PlayerName} ({death.PlayerId:X8}), {death.Events.Count} events captured");
         lock (Deaths) {
             Deaths.Insert(0, death);
             if (Deaths.Count > Math.Max(1, plugin.Config.KeepDeaths))
@@ -117,7 +118,7 @@ public class DeathNotifier {
                     break;
             }
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: link click failed");
+            DvLog.Error(e, "DeathViewer: link click failed");
         }
     }
 
@@ -128,7 +129,7 @@ public class DeathNotifier {
                 if (!task.Wait(TimeSpan.FromSeconds(60)))
                     Service.ChatGui.PrintError("[DeathViewer] Recording is still being saved, try again in a moment.");
             } catch (Exception e) {
-                Service.PluginLog.Error(e, "DeathViewer: waiting for recording failed");
+                DvLog.Error(e, "DeathViewer: waiting for recording failed");
             }
         }
 
@@ -169,7 +170,7 @@ public class DeathNotifier {
             };
             File.WriteAllText(sidecar, JsonConvert.SerializeObject(data, Formatting.Indented));
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: failed to write sidecar json");
+            DvLog.Error(e, "DeathViewer: failed to write sidecar json");
         }
     }
 }

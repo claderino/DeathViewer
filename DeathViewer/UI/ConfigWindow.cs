@@ -169,6 +169,24 @@ public class ConfigWindow : Window {
                                 "Play them back in ARealmRecorded, then use the party camera panel to swing the view to any party member.");
         }
 
+        if (ImGui.CollapsingHeader("Logging")) {
+            var dbg = cfg.DebugLogging;
+            if (ImGui.Checkbox("Verbose debug logging (slower, more detail in the Dalamud log)", ref dbg)) {
+                cfg.DebugLogging = dbg;
+                cfg.Save();
+                DvLog.ApplyLevel();
+            }
+
+            ImGui.TextWrapped("Logs are in the Dalamud log, tagged [DeathViewer]. Enable verbose logging, reproduce the issue, then share the log.");
+            if (ImGui.Button("Open log window in-game (/xllog)"))
+                Service.CommandManager.ProcessCommand("/xllog");
+            ImGui.SameLine();
+            if (ImGui.Button("Open log folder")) {
+                var logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "XIVLauncher", "logs");
+                DeathNotifier.OpenFolder(logDir);
+            }
+        }
+
         if (ImGui.CollapsingHeader("ARealmRecorded (other players' perspectives)")) {
             var arr = Service.PluginInterface.InstalledPlugins.FirstOrDefault(p => p.InternalName == "ARealmRecorded");
             ImGui.TextWrapped(arr == null

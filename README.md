@@ -62,6 +62,7 @@ The `latest` GitHub release is overwritten on every push to `main` by
 | Capture source | game window | Game window, a picked window, or the whole display |
 | Announce for | everyone | Just me / my party / everyone |
 | Only when DeathRecap is loaded | off | Restrict chat links to when DeathRecap is installed |
+| Verbose debug logging | off | More detail in the Dalamud log, tagged `[DeathViewer]` — enable this, reproduce the issue, then share the log (config window has buttons to open the log window/folder) |
 
 ## Requirements
 

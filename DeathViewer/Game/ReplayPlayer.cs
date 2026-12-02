@@ -47,7 +47,7 @@ public unsafe class ReplayPlayer : IDisposable {
         if (initialized)
             return;
         if (!Common.IsValid(Common.ContentsReplayModule)) {
-            Service.PluginLog.Warning("DeathViewer: ContentsReplayModule not valid - .dat playback disabled.");
+            DvLog.Warn("DeathViewer: ContentsReplayModule not valid - .dat playback disabled.");
             return;
         }
 
@@ -74,7 +74,7 @@ public unsafe class ReplayPlayer : IDisposable {
         ], true);
         getSegmentHook.Enable();
         initialized = true;
-        Service.PluginLog.Information("DeathViewer: native .dat playback ready.");
+        DvLog.Info("DeathViewer: native .dat playback ready.");
     }
 
     /// <summary>Starts playback of the given .dat file through the game's replay system.</summary>
@@ -102,10 +102,10 @@ public unsafe class ReplayPlayer : IDisposable {
             SetSavedReplayCids(module, Service.PlayerState.ContentId);
 
             ContentsReplayModule.requestPlayback.Invoke(module, CustomSlot);
-            Service.PluginLog.Information($"DeathViewer: playback requested for {path}");
+            DvLog.Info($"DeathViewer: playback requested for {path}");
             return true;
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: failed to start playback");
+            DvLog.Error(e, "DeathViewer: failed to start playback");
             return false;
         }
     }
@@ -136,7 +136,7 @@ public unsafe class ReplayPlayer : IDisposable {
             else
                 UnloadReplay();
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: error in ReceiveActorControlPacket detour");
+            DvLog.Error(e, "DeathViewer: error in ReceiveActorControlPacket detour");
         }
     }
 
@@ -208,7 +208,7 @@ public unsafe class ReplayPlayer : IDisposable {
             _ = fs.Read(new Span<byte>((void*)ptr, (int)fs.Length));
             return (FFXIVReplay*)ptr;
         } catch (Exception e) {
-            Service.PluginLog.Error(e, $"DeathViewer: failed to read replay {path}");
+            DvLog.Error(e, $"DeathViewer: failed to read replay {path}");
             return null;
         }
     }

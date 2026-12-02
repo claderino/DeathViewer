@@ -49,5 +49,8 @@ public class Configuration : IPluginConfiguration {
     public bool RecordPacketReplay { get; set; } = true;
     public bool SkipPacketReplayIfArrLoaded { get; set; } = true;
 
+    // --- Logging ---
+    public bool DebugLogging { get; set; } = false;
+
     public void Save() => Service.PluginInterface.SavePluginConfig(this);
 }

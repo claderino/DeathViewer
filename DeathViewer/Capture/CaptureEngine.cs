@@ -113,7 +113,7 @@ public sealed class CaptureEngine : IDisposable {
 
             if (ffmpegPath == null) {
                 LastError = "ffmpeg not found. Install ffmpeg or enable auto-download in the config.";
-                Service.PluginLog.Warning($"DeathViewer: {LastError}");
+                DvLog.Warn($"DeathViewer: {LastError}");
                 return false;
             }
 
@@ -141,11 +141,11 @@ public sealed class CaptureEngine : IDisposable {
 
             lock (sync) running = true;
             LastError = null;
-            Service.PluginLog.Information($"DeathViewer: recording started ({width}x{height} @ {cfg.Fps}fps, buffer {cfg.BufferSeconds}s) via {ffmpegPath}");
+            DvLog.Info($"DeathViewer: recording started ({width}x{height} @ {cfg.Fps}fps, buffer {cfg.BufferSeconds}s) via {ffmpegPath}");
             return true;
         } catch (Exception e) {
             LastError = e.Message;
-            Service.PluginLog.Error(e, "DeathViewer: failed to start capture");
+            DvLog.Error(e, "DeathViewer: failed to start capture");
             Stop();
             return false;
         }
@@ -192,7 +192,7 @@ public sealed class CaptureEngine : IDisposable {
             SwitchItem(picked);
             return true;
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: window picker failed");
+            DvLog.Error(e, "DeathViewer: window picker failed");
             return false;
         }
     }
@@ -218,7 +218,7 @@ public sealed class CaptureEngine : IDisposable {
                 // restart ffmpeg so the new resolution is picked up
                 RestartFfmpeg();
             } catch (Exception e) {
-                Service.PluginLog.Error(e, "DeathViewer: failed to switch capture item");
+                DvLog.Error(e, "DeathViewer: failed to switch capture item");
             }
         }
     }
@@ -263,7 +263,7 @@ public sealed class CaptureEngine : IDisposable {
                 return Task.CompletedTask;
             }
 
-            Service.PluginLog.Warning($"DeathViewer: CreateForWindow failed (0x{(uint)hr:X8}), falling back to monitor capture");
+            DvLog.Warn($"DeathViewer: CreateForWindow failed (0x{(uint)hr:X8}), falling back to monitor capture");
         }
 
         // Fallback / display mode: capture the monitor containing the game window, crop to the window rect.
@@ -353,21 +353,31 @@ public sealed class CaptureEngine : IDisposable {
                 try {
                     var err = await ffmpeg.StandardError.ReadToEndAsync();
                     if (!string.IsNullOrWhiteSpace(err))
-                        Service.PluginLog.Warning($"DeathViewer ffmpeg: {err}");
+                        DvLog.Warn($"DeathViewer ffmpeg: {err}");
                 } catch { }
             });
         }
     }
 
     private void OnItemClosed(GraphicsCaptureItem sender, object args) {
-        Service.PluginLog.Warning("DeathViewer: capture item closed");
+        DvLog.Warn("DeathViewer: capture item closed");
         lock (sync) running = false;
     }
+
+    private long frameCount;
+    private DateTime lastFrameLog = DateTime.MinValue;
 
     private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args) {
         if (disposed)
             return;
         try {
+            frameCount++;
+            if ((DateTime.UtcNow - lastFrameLog).TotalSeconds >= 10) {
+                lastFrameLog = DateTime.UtcNow;
+                DvLog.Debug($"capture: {frameCount / 10.0:N1} frames/s written to ffmpeg ({width}x{height})");
+                frameCount = 0;
+            }
+
             var cfg = plugin.Config;
             var fps = Math.Clamp(cfg.Fps, 1, 240);
             var now = DateTime.UtcNow;
@@ -381,7 +391,7 @@ public sealed class CaptureEngine : IDisposable {
 
             ProcessFrameAsync(frame).Wait();
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: frame processing failed");
+            DvLog.Error(e, "DeathViewer: frame processing failed");
         }
     }
 
@@ -431,14 +441,14 @@ public sealed class CaptureEngine : IDisposable {
             }
 
             if (ok && File.Exists(outPath)) {
-                Service.PluginLog.Information($"DeathViewer: saved recording {outPath}");
+                DvLog.Info($"DeathViewer: saved recording {outPath}");
                 return outPath;
             }
 
-            Service.PluginLog.Warning("DeathViewer: failed to assemble recording");
+            DvLog.Warn("DeathViewer: failed to assemble recording");
             return null;
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: finalize recording failed");
+            DvLog.Error(e, "DeathViewer: finalize recording failed");
             return null;
         }
     }
@@ -458,7 +468,7 @@ public sealed class CaptureEngine : IDisposable {
             await p.WaitForExitAsync(ct);
             if (p.ExitCode != 0) {
                 var err = await p.StandardError.ReadToEndAsync(ct);
-                Service.PluginLog.Warning($"DeathViewer ffmpeg: {err}");
+                DvLog.Warn($"DeathViewer ffmpeg: {err}");
             }
             return p.ExitCode == 0;
         } catch {
@@ -492,7 +502,7 @@ public sealed class CaptureEngine : IDisposable {
                 }
             }
         } catch (Exception e) {
-            Service.PluginLog.Error(e, "DeathViewer: janitor failed");
+            DvLog.Error(e, "DeathViewer: janitor failed");
         }
     }
 
