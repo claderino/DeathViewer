@@ -303,6 +303,18 @@ public unsafe class ReplayPlayer : IDisposable {
                 ContentsReplayModule.requestPlayback.Invoke(module, CustomSlot);
             }
 
+            // If the game still refuses requestPlayback (menu/agent gate), try driving
+            // beginPlayback directly - our 931/segment hooks handle the actual playback.
+            if (!module->InPlayback) {
+                try {
+                    DvLog.Info("playback: requestPlayback refused - trying direct beginPlayback");
+                    ContentsReplayModule.beginPlayback.Invoke(module, true);
+                    DvLog.Info($"playback: after direct beginPlayback, InPlayback={module->InPlayback}");
+                } catch (Exception e) {
+                    DvLog.Warn($"direct beginPlayback failed: {e.Message}");
+                }
+            }
+
             if (!module->InPlayback)
                 RestoreConditions(condFlags, savedFlags); // refused - put the flags back
 
