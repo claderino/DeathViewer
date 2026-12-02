@@ -5,3 +5,4 @@ artifacts/
 *.user
 .vs/
 packages.lock.json.user
+logs/

@@ -51,9 +51,18 @@ public sealed class Plugin : IDalamudPlugin {
         ArrRecorder = new ArrRecorder(this);
         ReplayPlayer = new ReplayPlayer(this);
         if (Config.RecordPacketReplay) {
-            ArrRecorder.Initialize();
-            if (!Config.SkipPacketReplayIfArrLoaded || !ArrRecorder.ArrLoaded)
-                ReplayPlayer.Initialize();
+            try {
+                ArrRecorder.Initialize();
+            } catch (Exception e) {
+                DvLog.Error(e, "packet replay recorder init failed - video recording is unaffected");
+            }
+
+            try {
+                if (!Config.SkipPacketReplayIfArrLoaded || !ArrRecorder.ArrLoaded)
+                    ReplayPlayer.Initialize();
+            } catch (Exception e) {
+                DvLog.Error(e, "packet replay player init failed - video recording is unaffected");
+            }
         }
 
         ConfigWindow = new ConfigWindow(this);

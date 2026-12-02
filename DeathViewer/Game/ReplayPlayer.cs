@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Dalamud.Hooking;
 using Hypostasis;
+using Hypostasis.Game;
 using Hypostasis.Game.Structures;
 
 namespace DeathViewer.Game;
@@ -27,10 +28,10 @@ public unsafe class ReplayPlayer : IDisposable {
     private Hook<ContentsReplayModule.GetReplayDataSegmentDelegate>? getSegmentHook;
     private AsmPatch? segmentRedirectPatch;
 
-    // Seek-speed patches (same as ARealmRecorded)
-    private readonly AsmPatch removeProcessingLimitPatch = new("41 FF C7 48 39 43 38", [0x90, 0x90, 0x90], true);
-    private readonly AsmPatch removeProcessingLimitPatch2 = new("0F 87 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 33 F6", [0x90, 0x90, 0x90, 0x90, 0x90, 0x90]);
-    private readonly AsmPatch forceFastForwardPatch = new("0F 83 ?? ?? ?? ?? 41 0F B7 46 02 4D 8D 46 0C", [0x90, 0x90, 0x90, 0x90, 0x90, 0x90]);
+    // Seek-speed patches (same as ARealmRecorded) - created lazily, a failed scan must never break plugin load.
+    private AsmPatch? removeProcessingLimitPatch;
+    private AsmPatch? removeProcessingLimitPatch2;
+    private AsmPatch? forceFastForwardPatch;
 
     public ReplayPlayer(Plugin plugin) {
         this.plugin = plugin;
@@ -46,35 +47,81 @@ public unsafe class ReplayPlayer : IDisposable {
     public void Initialize() {
         if (initialized)
             return;
-        if (!Common.IsValid(Common.ContentsReplayModule)) {
-            DvLog.Warn("DeathViewer: ContentsReplayModule not valid - .dat playback disabled.");
-            return;
+        try {
+            if (!Common.IsValid(Common.ContentsReplayModule)) {
+                DvLog.Warn("DeathViewer: ContentsReplayModule not valid - .dat playback disabled.");
+                return;
+            }
+
+            TryHook(ContentsReplayModule.requestPlayback, RequestPlaybackDetour, h => requestPlaybackHook = h);
+            TryHook(ContentsReplayModule.receiveActorControlPacket, ReceiveActorControlPacketDetour, h => receiveActorControlHook = h);
+            TryHook(ContentsReplayModule.playbackUpdate, PlaybackUpdateDetour, h => playbackUpdateHook = h);
+
+            // Redirect the game's GetReplayDataSegment call to our hook (same trick as ARealmRecorded).
+            try {
+                var address = Service.SigScanner.ScanModule("48 39 43 38 0F 83 ?? ?? ?? ?? 48 8B 4B 30");
+                var functionAddress = ContentsReplayModule.onLogin.Address;
+                getSegmentHook = Service.GameInteropProvider.HookFromAddress<ContentsReplayModule.GetReplayDataSegmentDelegate>(functionAddress, GetReplayDataSegmentDetour);
+                segmentRedirectPatch = TryPatch(address, [
+                    0x48, 0x8B, 0xCB, // mov rcx, rbx
+                    0xE8, .. BitConverter.GetBytes((int)(functionAddress - (address + 0x8))), // call onLogin (hooked)
+                    0x4C, 0x8B, 0xF0, // mov r14, rax
+                    0xEB, 0x3A, // jmp
+                    0x90,
+                ]);
+                getSegmentHook?.Enable();
+            } catch (Exception e) {
+                DvLog.Warn($"DeathViewer: GetReplayDataSegment redirect unavailable ({e.Message}) - seeking may be slow.");
+            }
+
+            removeProcessingLimitPatch = TryPatch("41 FF C7 48 39 43 38", new byte?[] { 0x90, 0x90, 0x90 });
+            removeProcessingLimitPatch2 = TryPatch("0F 87 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 33 F6", new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
+            forceFastForwardPatch = TryPatch("0F 83 ?? ?? ?? ?? 41 0F B7 46 02 4D 8D 46 0C", new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
+
+            initialized = true;
+            DvLog.Info("DeathViewer: native .dat playback ready.");
+        } catch (Exception e) {
+            DvLog.Error(e, "DeathViewer: failed to initialize .dat playback - video recording is unaffected");
         }
+    }
 
-        ContentsReplayModule.requestPlayback.CreateHook(RequestPlaybackDetour);
-        requestPlaybackHook = ContentsReplayModule.requestPlayback.Hook;
-        requestPlaybackHook?.Enable();
-        ContentsReplayModule.receiveActorControlPacket.CreateHook(ReceiveActorControlPacketDetour);
-        receiveActorControlHook = ContentsReplayModule.receiveActorControlPacket.Hook;
-        receiveActorControlHook?.Enable();
-        ContentsReplayModule.playbackUpdate.CreateHook(PlaybackUpdateDetour);
-        playbackUpdateHook = ContentsReplayModule.playbackUpdate.Hook;
-        playbackUpdateHook?.Enable();
+    private static void TryHook<T>(GameFunction<T> func, T detour, Action<Hook<T>> assign) where T : Delegate {
+        try {
+            func.CreateHook(detour);
+            var hook = func.Hook;
+            if (hook != null) {
+                hook.Enable();
+                assign(hook);
+            }
+        } catch (Exception e) {
+            DvLog.Warn($"DeathViewer: hook failed for {func.Signature}: {e.Message}");
+        }
+    }
 
-        // Redirect the game's GetReplayDataSegment call to our hook (same trick as ARealmRecorded).
-        var address = Service.SigScanner.ScanModule("48 39 43 38 0F 83 ?? ?? ?? ?? 48 8B 4B 30");
-        var functionAddress = ContentsReplayModule.onLogin.Address;
-        getSegmentHook = Service.GameInteropProvider.HookFromAddress<ContentsReplayModule.GetReplayDataSegmentDelegate>(functionAddress, GetReplayDataSegmentDetour);
-        segmentRedirectPatch = new AsmPatch(address, [
-            0x48, 0x8B, 0xCB, // mov rcx, rbx
-            0xE8, .. BitConverter.GetBytes((int)(functionAddress - (address + 0x8))), // call onLogin (hooked)
-            0x4C, 0x8B, 0xF0, // mov r14, rax
-            0xEB, 0x3A, // jmp
-            0x90,
-        ], true);
-        getSegmentHook.Enable();
-        initialized = true;
-        DvLog.Info("DeathViewer: native .dat playback ready.");
+    private static AsmPatch? TryPatch(string sig, byte?[] bytes) {
+        try {
+            var p = new AsmPatch(sig, bytes, true);
+            if (!p.IsValid) {
+                p.Dispose();
+                DvLog.Warn($"DeathViewer: asm patch sig not found: {sig}");
+                return null;
+            }
+
+            return p;
+        } catch (Exception e) {
+            DvLog.Warn($"DeathViewer: asm patch failed for {sig}: {e.Message}");
+            return null;
+        }
+    }
+
+    private static AsmPatch? TryPatch(nint address, byte?[] bytes) {
+        try {
+            var p = new AsmPatch(address, bytes, true);
+            return p.IsValid ? p : null;
+        } catch (Exception e) {
+            DvLog.Warn($"DeathViewer: asm patch failed at 0x{address:X}: {e.Message}");
+            return null;
+        }
     }
 
     /// <summary>Starts playback of the given .dat file through the game's replay system.</summary>
@@ -158,9 +205,9 @@ public unsafe class ReplayPlayer : IDisposable {
 
         // Keep seeking snappy (same patches as ARealmRecorded).
         if (module->seekDelta >= 100)
-            removeProcessingLimitPatch2.Disable();
+            removeProcessingLimitPatch2?.Disable();
         else
-            removeProcessingLimitPatch2.Enable();
+            removeProcessingLimitPatch2?.Enable();
 
         return loadedReplay->GetDataSegment((uint)module->overallDataOffset);
     }
@@ -220,9 +267,9 @@ public unsafe class ReplayPlayer : IDisposable {
             playbackUpdateHook?.Dispose();
             getSegmentHook?.Dispose();
             segmentRedirectPatch?.Dispose();
-            removeProcessingLimitPatch.Dispose();
-            removeProcessingLimitPatch2.Dispose();
-            forceFastForwardPatch.Dispose();
+            removeProcessingLimitPatch?.Dispose();
+            removeProcessingLimitPatch2?.Dispose();
+            forceFastForwardPatch?.Dispose();
             UnloadReplay();
         } catch {
             // ignored
