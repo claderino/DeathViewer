@@ -18,6 +18,7 @@ public sealed class Plugin : IDalamudPlugin {
     internal ConfigWindow ConfigWindow { get; }
     internal ReplayWindow ReplayWindow { get; }
     internal RecordingsWindow RecordingsWindow { get; }
+    internal ToggleBar ToggleBar { get; }
 
     private readonly WindowSystem windowSystem = new("DeathViewer");
 
@@ -37,6 +38,7 @@ public sealed class Plugin : IDalamudPlugin {
         ConfigWindow = new ConfigWindow(this);
         ReplayWindow = new ReplayWindow(this);
         RecordingsWindow = new RecordingsWindow(this);
+        ToggleBar = new ToggleBar(this);
         windowSystem.AddWindow(ConfigWindow);
         windowSystem.AddWindow(ReplayWindow);
         windowSystem.AddWindow(RecordingsWindow);
@@ -49,6 +51,7 @@ public sealed class Plugin : IDalamudPlugin {
         });
 
         Service.PluginInterface.UiBuilder.Draw += windowSystem.Draw;
+        Service.PluginInterface.UiBuilder.Draw += ToggleBar.Draw;
         Service.PluginInterface.UiBuilder.OpenConfigUi += ConfigWindow.Toggle;
         Service.PluginInterface.UiBuilder.OpenMainUi += ConfigWindow.Toggle;
 
@@ -103,6 +106,7 @@ public sealed class Plugin : IDalamudPlugin {
         Service.Framework.Update -= OnFrameworkUpdate;
         Service.ClientState.Login -= OnLogin;
         Service.PluginInterface.UiBuilder.Draw -= windowSystem.Draw;
+        Service.PluginInterface.UiBuilder.Draw -= ToggleBar.Draw;
         Service.PluginInterface.UiBuilder.OpenConfigUi -= ConfigWindow.Toggle;
         Service.PluginInterface.UiBuilder.OpenMainUi -= ConfigWindow.Toggle;
         Service.CommandManager.RemoveHandler("/deathviewer");

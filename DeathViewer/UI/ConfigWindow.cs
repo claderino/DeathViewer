@@ -33,6 +33,12 @@ public class ConfigWindow : Window {
                 ? $"Recording: ACTIVE ({plugin.Engine.FfmpegPath})"
                 : $"Recording: {(plugin.Engine.LastError ?? "inactive")}");
 
+            var showBar = cfg.ShowToggleBar;
+            if (ImGui.Checkbox("Show in-game toggle bar (record on/off)", ref showBar)) {
+                cfg.ShowToggleBar = showBar;
+                cfg.Save();
+            }
+
             var buffer = cfg.BufferSeconds;
             if (ImGui.SliderInt("Buffer length (seconds of video kept for each death)##buffer", ref buffer, 5, 300)) {
                 cfg.BufferSeconds = buffer;

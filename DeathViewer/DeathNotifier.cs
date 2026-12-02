@@ -70,7 +70,7 @@ public class DeathNotifier {
         if (party.Length == 0)
             return entityId == Service.ObjectTable.LocalPlayer?.EntityId;
         for (var i = 0; i < party.Length; i++)
-            if (party[i].EntityId == entityId)
+            if (party[i] is { } member && member.EntityId == entityId)
                 return true;
         return false;
     }

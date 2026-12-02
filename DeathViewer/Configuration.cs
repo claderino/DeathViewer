@@ -41,5 +41,8 @@ public class Configuration : IPluginConfiguration {
     // --- Replay ---
     public int KeepDeaths { get; set; } = 25;
 
+    // --- Toggle bar ---
+    public bool ShowToggleBar { get; set; } = true;
+
     public void Save() => Service.PluginInterface.SavePluginConfig(this);
 }
