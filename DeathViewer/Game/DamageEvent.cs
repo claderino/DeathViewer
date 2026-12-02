@@ -29,4 +29,6 @@ public record DeathRecord {
     public List<DamageEvent> Events { get; init; } = new();
     public string? VideoPath { get; set; }
     public Task? VideoTask { get; set; }
+    /// <summary>Sidecar with the sampled actor positions around this death (top-down PiP replay).</summary>
+    public string? PositionsPath { get; set; }
 }

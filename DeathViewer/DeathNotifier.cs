@@ -66,10 +66,26 @@ public class DeathNotifier {
         if (ShouldAnnounceInChat(death))
             PrintLinks(death);
 
+        // Persist the sampled actor positions around the death so the top-down replay
+        // still works after relog / once the rolling timeline has moved on.
+        try {
+            var dir = plugin.Config.OutputDirectory;
+            Directory.CreateDirectory(dir);
+            var sidecar = Path.Combine(dir, $"Death_{SanitizeName(death.PlayerName)}_{death.TimeOfDeath:yyyyMMdd-HHmmss}.positions.json");
+            var start = death.TimeOfDeath - TimeSpan.FromSeconds(Math.Max(5, plugin.Config.BufferSeconds));
+            var end = death.TimeOfDeath + TimeSpan.FromSeconds(Math.Clamp(plugin.Config.PostDeathSeconds, 0, 30));
+            death.PositionsPath = plugin.Timeline.SaveWindow(sidecar, start, end);
+        } catch (Exception e) {
+            DvLog.Error(e, "failed to save positions sidecar");
+        }
+
         // Flush the in-progress .dat right at the death instead of waiting for duty end.
         if (plugin.Config.RecordPacketReplay && !plugin.ArrRecorder.ArrLoaded)
             plugin.ArrRecorder.FlushRecording();
     }
+
+    private static string SanitizeName(string name) =>
+        string.Concat(name.Select(c => char.IsLetterOrDigit(c) ? c : '_'));
 
     private bool ShouldAnnounceInChat(DeathRecord death) {
         var cfg = plugin.Config;

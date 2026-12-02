@@ -151,6 +151,9 @@ public class ReplayWindow : Window {
         }
 
         var samples = plugin.Timeline.GetWindow(start, end);
+        if (samples.Count == 0 && death.PositionsPath is { } ppath && File.Exists(ppath))
+            samples = PositionTimeline.LoadWindow(ppath, out _); // per-death sidecar (persists after relog)
+
         if (samples.Count == 0) {
             ImGui.TextDisabled("No position data captured in this window.");
             return;

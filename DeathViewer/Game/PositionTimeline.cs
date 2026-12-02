@@ -67,4 +67,63 @@ public sealed class PositionTimeline {
         lock (sync)
             return samples.Where(s => s.Time >= start && s.Time <= end).ToList();
     }
+
+    /// <summary>Saves the samples in [start,end] to a json sidecar (for persistent per-death top-down replays).</summary>
+    public string SaveWindow(string path, DateTime start, DateTime end) {
+        var window = GetWindow(start, end);
+        var data = new {
+            BaseTime = start,
+            Territory = window.FirstOrDefault()?.Territory ?? 0,
+            Samples = window.Select(s => new {
+                T = (s.Time - start).TotalSeconds,
+                s.EntityId,
+                s.Name,
+                s.X,
+                s.Z,
+                s.HpPct,
+                s.IsLocal,
+                s.IsPlayer,
+            }),
+        };
+        File.WriteAllText(path, Newtonsoft.Json.JsonConvert.SerializeObject(data));
+        return path;
+    }
+
+    /// <summary>Loads a sidecar written by <see cref="SaveWindow"/>.</summary>
+    public static List<PositionSample> LoadWindow(string path, out uint territory) {
+        territory = 0;
+        var json = Newtonsoft.Json.JsonConvert.DeserializeObject<SidecarFile>(File.ReadAllText(path));
+        if (json == null)
+            return new List<PositionSample>();
+        territory = json.Territory;
+        var start = json.BaseTime;
+        return json.Samples.Select(s => new PositionSample {
+            Time = start + TimeSpan.FromSeconds(s.T),
+            EntityId = s.EntityId,
+            Name = s.Name,
+            X = s.X,
+            Z = s.Z,
+            HpPct = s.HpPct,
+            IsLocal = s.IsLocal,
+            IsPlayer = s.IsPlayer,
+            Territory = json.Territory,
+        }).ToList();
+    }
+
+    private sealed class SidecarFile {
+        public DateTime BaseTime { get; set; }
+        public uint Territory { get; set; }
+        public List<SidecarSample> Samples { get; set; } = new();
+    }
+
+    private sealed class SidecarSample {
+        public double T { get; set; }
+        public uint EntityId { get; set; }
+        public string Name { get; set; } = "";
+        public float X { get; set; }
+        public float Z { get; set; }
+        public float HpPct { get; set; }
+        public bool IsLocal { get; set; }
+        public bool IsPlayer { get; set; }
+    }
 }
