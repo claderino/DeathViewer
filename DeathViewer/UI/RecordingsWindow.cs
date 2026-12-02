@@ -123,6 +123,11 @@ public class RecordingsWindow : Window {
             if (ImGui.Button($"▶ Play##{f}"))
                 plugin.ReplayPlayer.Play(f);
             ImGui.SameLine();
+            if (ImGui.Button($"👁 View##{f}"))
+                plugin.DatViewerWindow.Open(f);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Open the lightweight in-plugin .dat viewer (top-down replay, no login/zone change needed)");
+            ImGui.SameLine();
             if (ImGui.Button($"Copy to ARR##{f}")) {
                 var target = ArrReplayFolder;
                 if (target == null) {

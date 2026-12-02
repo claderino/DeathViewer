@@ -29,6 +29,7 @@ public sealed class Plugin : IDalamudPlugin {
     internal ReplayWindow ReplayWindow { get; }
     internal RecordingsWindow RecordingsWindow { get; }
     internal PartyPanel PartyPanel { get; }
+    internal UI.DatViewerWindow DatViewerWindow { get; }
 
     private IDtrBarEntry? dtrEntry;
     private bool lastDtrRecordingState;
@@ -71,10 +72,12 @@ public sealed class Plugin : IDalamudPlugin {
         ReplayWindow = new ReplayWindow(this);
         RecordingsWindow = new RecordingsWindow(this);
         PartyPanel = new PartyPanel(this);
+        DatViewerWindow = new UI.DatViewerWindow(this);
         windowSystem.AddWindow(ConfigWindow);
         windowSystem.AddWindow(ReplayWindow);
         windowSystem.AddWindow(RecordingsWindow);
         windowSystem.AddWindow(PartyPanel);
+        windowSystem.AddWindow(DatViewerWindow);
 
         Service.CommandManager.AddHandler("/deathviewer", new CommandInfo(OnCommand) {
             HelpMessage = "Open DeathViewer settings. Subcommands: replay (last death), recordings, record on|off",
@@ -233,6 +236,15 @@ public sealed class Plugin : IDalamudPlugin {
                 break;
             case "recordings":
                 RecordingsWindow.Toggle();
+                break;
+            case "datview":
+                var latest = Directory.Exists(Config.OutputDirectory)
+                    ? Directory.GetFiles(Config.OutputDirectory, "*.dat").OrderByDescending(File.GetLastWriteTime).FirstOrDefault()
+                    : null;
+                if (latest != null)
+                    DatViewerWindow.Open(latest);
+                else
+                    Service.ChatGui.PrintError("[DeathViewer] No .dat files in the output folder yet.");
                 break;
             case "party":
                 PartyPanel.Toggle();

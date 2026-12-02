@@ -106,7 +106,12 @@ public class ReplayWindow : Window {
             if (ImGui.Button("▶ .dat in 2nd client"))
                 plugin.ReplayPlayer.PlayInSeparateClient(latestDat);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Stage this .dat as replay slot 1 and launch a separate game client to play it natively there (main client untouched, works even inside the duty)");
+                ImGui.SetTooltip("Stage this .dat as replay slot 1 and launch a separate game client (needs a 2nd account) to play it natively there");
+            ImGui.SameLine();
+            if (ImGui.Button("👁 .dat viewer"))
+                plugin.DatViewerWindow.Open(latestDat);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Open the lightweight in-plugin .dat viewer (top-down replay parsed from the file - works anywhere, even inside the duty)");
         } else {
             ImGui.BeginDisabled();
             ImGui.Button("▶ Play .dat (ARR-style)");
