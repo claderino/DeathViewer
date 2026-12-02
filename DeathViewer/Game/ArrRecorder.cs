@@ -175,6 +175,25 @@ public unsafe class ArrRecorder : IDisposable {
     private uint lastKickLogTerritory;
     private uint attemptedKickTerritory;
 
+    /// <summary>Flushes the in-progress .dat now by calling the game's EndRecording (the same thing the game does at duty end) - the buffered packets are written to the replay folder immediately.</summary>
+    public unsafe void FlushRecording() {
+        try {
+            var module = Common.ContentsReplayModule;
+            if (!Common.IsValid(module) || module == null)
+                return;
+            if (!module->IsRecording) {
+                DvLog.Debug("flush: recorder not active, nothing to flush");
+                return;
+            }
+
+            DvLog.Info($"flush: calling EndRecording now (status 0x{module->status:X2}) - the game should write the .dat immediately");
+            module->EndRecording();
+            DvLog.Info($"flush: after EndRecording status=0x{module->status:X2} IsRecording={module->IsRecording}");
+        } catch (Exception e) {
+            DvLog.Error(e, "flush failed");
+        }
+    }
+
     private unsafe void StartRecording(ContentsReplayModule* module, uint contentId) {
         // The game shows "Duty record conditions met. Commence the record ready check"
         // and BeginRecording() is a no-op until the ready check ran. ARealmRecorded skips

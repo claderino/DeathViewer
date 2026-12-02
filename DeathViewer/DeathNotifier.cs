@@ -65,6 +65,10 @@ public class DeathNotifier {
 
         if (ShouldAnnounceInChat(death))
             PrintLinks(death);
+
+        // Flush the in-progress .dat right at the death instead of waiting for duty end.
+        if (plugin.Config.RecordPacketReplay && !plugin.ArrRecorder.ArrLoaded)
+            plugin.ArrRecorder.FlushRecording();
     }
 
     private bool ShouldAnnounceInChat(DeathRecord death) {

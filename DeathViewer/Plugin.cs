@@ -246,6 +246,11 @@ public sealed class Plugin : IDalamudPlugin {
                 Config.RecordingEnabled = false;
                 Config.Save();
                 Engine.Stop();
+                if (Config.RecordPacketReplay && !ArrRecorder.ArrLoaded)
+                    ArrRecorder.FlushRecording();
+                break;
+            case "dat flush":
+                ArrRecorder.FlushRecording();
                 break;
             default:
                 ConfigWindow.Toggle();
