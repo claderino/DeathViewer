@@ -1,0 +1,45 @@
+using Dalamud.Configuration;
+using Dalamud.Game.Text;
+
+namespace DeathViewer;
+
+public enum AnnounceScope {
+    Self,
+    Party,
+    All,
+}
+
+public enum CaptureSourceMode {
+    GameWindow,
+    PickedWindow,
+    Display,
+}
+
+[Serializable]
+public class Configuration : IPluginConfiguration {
+    public int Version { get; set; } = 1;
+
+    // --- Recording ---
+    public bool RecordingEnabled { get; set; } = true;
+    public int BufferSeconds { get; set; } = 30;
+    public int Fps { get; set; } = 30;
+    public int Crf { get; set; } = 23;
+    public int ScalePercent { get; set; } = 100;
+    public CaptureSourceMode CaptureSource { get; set; } = CaptureSourceMode.GameWindow;
+    public string OutputDirectory { get; set; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "DeathViewer");
+    public string FfmpegPath { get; set; } = string.Empty;
+    public bool AutoDownloadFfmpeg { get; set; } = true;
+    public int KeepRecordingsDays { get; set; } = 0; // 0 = keep forever
+
+    // --- Chat announcements ---
+    public bool AnnounceInChat { get; set; } = true;
+    public XivChatType ChatType { get; set; } = XivChatType.Notice;
+    public AnnounceScope AnnounceFor { get; set; } = AnnounceScope.All;
+    public bool RequireDeathRecap { get; set; } = false;
+
+    // --- Replay ---
+    public int KeepDeaths { get; set; } = 25;
+
+    public void Save() => Service.PluginInterface.SavePluginConfig(this);
+}

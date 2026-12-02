@@ -1,0 +1,80 @@
+name: Build and Publish Plugin
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download Dalamud
+        run: |
+          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile latest.zip
+          Expand-Archive -Force latest.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
+
+      - name: Build (timestamped version so Dalamud always sees an update)
+        shell: pwsh
+        run: |
+          $ver = (Get-Date).ToUniversalTime().ToString('yyyy.MM.dd.HHmm')
+          "VER=$ver" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          dotnet build DeathViewer/DeathViewer.csproj -c Release "-p:Version=$ver"
+          $zip = "DeathViewer/bin/Release/DeathViewer/latest.zip"
+          if (-not (Test-Path $zip)) { throw "Packaged plugin zip missing: $zip" }
+          Copy-Item $zip ./DeathViewer.zip
+
+      - name: Generate pluginmaster.json
+        shell: pwsh
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          $zipUrl = "https://github.com/$env:REPO/releases/latest/download/DeathViewer.zip"
+          $m = [ordered]@{
+            Author                  = 'claderino'
+            Name                    = 'DeathViewer'
+            Punchline               = 'Clickable video recordings and fflogs-style replays for every death DeathRecap reports.'
+            Description             = 'DeathRecap companion: prints clickable chat links to a video recording of the last seconds before a death and to an fflogs-style event replay. Rolling buffer capture of the game window (or any picked window) via ffmpeg.'
+            InternalName            = 'DeathViewer'
+            AssemblyVersion         = $env:VER
+            TestingAssemblyVersion  = $env:VER
+            RepoUrl                 = "https://github.com/$env:REPO"
+            ApplicableVersion       = 'any'
+            DalamudApiLevel         = 15
+            LoadPriority            = 0
+            Tags                    = @('death','recap','video','recording','replay','deathrecap')
+            CategoryTags            = @('utility')
+            Changelog               = "Automated build $env:VER"
+            DownloadUrlInstall      = $zipUrl
+            DownloadUrlUpdate       = $zipUrl
+            DownloadUrlTesting      = $zipUrl
+            DownloadLinkInstall     = $zipUrl
+            DownloadLinkUpdate      = $zipUrl
+            DownloadLinkTesting     = $zipUrl
+          }
+          ConvertTo-Json @($m) -Depth 6 | Set-Content -Encoding utf8 pluginmaster.json
+
+      - name: Publish to the moving 'latest' release (this powers auto-updates)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: latest
+          body: "Automated build ${{ env.VER }} - this release is overwritten on every push to main."
+          files: |
+            DeathViewer.zip
+            pluginmaster.json

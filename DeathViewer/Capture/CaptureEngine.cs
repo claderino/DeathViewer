@@ -1,0 +1,509 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Windows.Graphics.Capture;
+using Windows.Graphics.DirectX;
+using Windows.Graphics.DirectX.Direct3D11;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
+using TerraFX.Interop.DirectX;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.Windows;
+
+namespace DeathViewer.Capture;
+
+/// <summary>
+/// Continuously captures a window (the game window by default, or any window the user
+/// picks - e.g. a Mask of Kefka mirror window) using the Windows Graphics Capture API,
+/// pipes raw frames into ffmpeg and keeps a rolling buffer of the last
+/// <see cref="Configuration.BufferSeconds"/> seconds as segment files. On death the
+/// last segments are assembled into the final mp4 in the configured output folder.
+/// </summary>
+public sealed class CaptureEngine : IDisposable {
+    private const int SegmentSeconds = 2;
+
+    private readonly Plugin plugin;
+    private readonly object sync = new();
+
+    private IDirect3DDevice? winrtDevice;
+    private Direct3D11CaptureFramePool? framePool;
+    private GraphicsCaptureSession? session;
+    private GraphicsCaptureItem? item;
+
+    private Process? ffmpeg;
+    private Stream? ffmpegStdin;
+    private string segDir = string.Empty;
+    private string? ffmpegPath;
+
+    private int width;
+    private int height;
+    private int cropX;
+    private int cropY;
+    private DateTime lastFrameTime = DateTime.MinValue;
+    private bool running;
+    private bool disposed;
+
+    [DllImport("d3d11.dll", ExactSpelling = true)]
+    private static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgiDevice, out IntPtr graphicsDevice);
+
+    // IGraphicsCaptureItemInterop (not projected by CsWinRT) - gives us window/monitor capture.
+    [ComImport]
+    [Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IGraphicsCaptureItemInterop {
+        IntPtr CreateForWindow(IntPtr hwnd, ref Guid riid, out IntPtr result);
+        IntPtr CreateForMonitor(IntPtr hmonitor, ref Guid riid, out IntPtr result);
+    }
+
+    private static readonly Guid IidGraphicsCaptureItem = new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
+
+    [DllImport("combase.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int WindowsCreateString(string sourceString, uint length, out IntPtr hstring);
+
+    [DllImport("combase.dll", ExactSpelling = true)]
+    private static extern int RoGetActivationFactory(IntPtr activatableClassId, ref Guid iid, out IntPtr factory);
+
+    [DllImport("combase.dll", ExactSpelling = true)]
+    private static extern int WindowsDeleteString(IntPtr hstring);
+
+    private static IGraphicsCaptureItemInterop GetCaptureItemInterop() {
+        const string className = "Windows.Graphics.Capture.GraphicsCaptureItem";
+        var hr = WindowsCreateString(className, (uint)className.Length, out var hstring);
+        if (hr < 0)
+            throw new InvalidOperationException($"WindowsCreateString failed: 0x{(uint)hr:X8}");
+        try {
+            var riid = typeof(IGraphicsCaptureItemInterop).GUID;
+            hr = RoGetActivationFactory(hstring, ref riid, out var factoryPtr);
+            if (hr < 0 || factoryPtr == IntPtr.Zero)
+                throw new InvalidOperationException($"RoGetActivationFactory failed: 0x{(uint)hr:X8}");
+            var interop = (IGraphicsCaptureItemInterop)Marshal.GetObjectForIUnknown(factoryPtr);
+            Marshal.Release(factoryPtr);
+            return interop;
+        } finally {
+            WindowsDeleteString(hstring);
+        }
+    }
+
+    public CaptureEngine(Plugin plugin) {
+        this.plugin = plugin;
+    }
+
+    public bool IsRunning {
+        get { lock (sync) return running; }
+    }
+
+    public string? LastError { get; private set; }
+    public string? FfmpegPath => ffmpegPath;
+
+    public async Task<bool> StartAsync() {
+        lock (sync) {
+            if (running)
+                return true;
+        }
+
+        try {
+            var cfg = plugin.Config;
+            ffmpegPath = FfmpegLocator.Find(cfg.FfmpegPath);
+            if (ffmpegPath == null && cfg.AutoDownloadFfmpeg) {
+                var dir = Path.Combine(Service.PluginInterface.GetPluginConfigDirectory(), "bin");
+                ffmpegPath = await FfmpegLocator.DownloadAsync(dir);
+                if (ffmpegPath != null)
+                    cfg.FfmpegPath = ffmpegPath;
+            }
+
+            if (ffmpegPath == null) {
+                LastError = "ffmpeg not found. Install ffmpeg or enable auto-download in the config.";
+                Service.PluginLog.Warning($"DeathViewer: {LastError}");
+                return false;
+            }
+
+            segDir = Path.Combine(Path.GetTempPath(), "DeathViewer", "segments");
+            Directory.CreateDirectory(segDir);
+            foreach (var f in Directory.GetFiles(segDir, "seg*.mp4"))
+                File.Delete(f);
+
+            CreateDevice();
+            await CreateCaptureItemAsync();
+
+            if (item == null)
+                throw new InvalidOperationException("Could not create a capture item for the game window.");
+
+            width = item.Size.Width;
+            height = item.Size.Height;
+
+            framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice!, DirectXPixelFormat.B8G8R8A8UIntNormalized, 3, item.Size);
+            framePool.FrameArrived += OnFrameArrived;
+            session = framePool.CreateCaptureSession(item);
+            item.Closed += OnItemClosed;
+            session.StartCapture();
+
+            StartFfmpeg();
+
+            lock (sync) running = true;
+            LastError = null;
+            Service.PluginLog.Information($"DeathViewer: recording started ({width}x{height} @ {cfg.Fps}fps, buffer {cfg.BufferSeconds}s) via {ffmpegPath}");
+            return true;
+        } catch (Exception e) {
+            LastError = e.Message;
+            Service.PluginLog.Error(e, "DeathViewer: failed to start capture");
+            Stop();
+            return false;
+        }
+    }
+
+    public void Stop() {
+        lock (sync) {
+            running = false;
+            try { session?.Dispose(); } catch { }
+            session = null;
+            if (framePool != null) {
+                framePool.FrameArrived -= OnFrameArrived;
+                framePool.Dispose();
+            }
+            framePool = null;
+            if (item != null) {
+                item.Closed -= OnItemClosed;
+                item = null;
+            }
+            try {
+                if (ffmpeg is { HasExited: false }) {
+                    ffmpegStdin?.Flush();
+                    ffmpegStdin?.Close();
+                    ffmpeg.WaitForExit(3000);
+                    if (!ffmpeg.HasExited)
+                        ffmpeg.Kill();
+                }
+            } catch { }
+            ffmpeg?.Dispose();
+            ffmpeg = null;
+            ffmpegStdin = null;
+        }
+    }
+
+    /// <summary>Switches the captured window (e.g. a user-picked window such as a Mask of Kefka mirror).</summary>
+    public async Task<bool> PickWindowAsync() {
+        try {
+            var picker = new GraphicsCapturePicker();
+            var hwnd = Process.GetCurrentProcess().MainWindowHandle;
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+            var picked = await picker.PickSingleItemAsync();
+            if (picked == null)
+                return false;
+            SwitchItem(picked);
+            return true;
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, "DeathViewer: window picker failed");
+            return false;
+        }
+    }
+
+    private void SwitchItem(GraphicsCaptureItem newItem) {
+        lock (sync) {
+            if (!running || framePool == null || winrtDevice == null)
+                return;
+            try {
+                if (item != null)
+                    item.Closed -= OnItemClosed;
+                item = newItem;
+                cropX = 0;
+                cropY = 0;
+                width = newItem.Size.Width;
+                height = newItem.Size.Height;
+                framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 3, newItem.Size);
+                framePool.FrameArrived += OnFrameArrived;
+                session?.Dispose();
+                session = framePool.CreateCaptureSession(newItem);
+                newItem.Closed += OnItemClosed;
+                session.StartCapture();
+                // restart ffmpeg so the new resolution is picked up
+                RestartFfmpeg();
+            } catch (Exception e) {
+                Service.PluginLog.Error(e, "DeathViewer: failed to switch capture item");
+            }
+        }
+    }
+
+    private unsafe void CreateDevice() {
+        // Reuse the game's own D3D11 device as the source for the WinRT capture device.
+        var gameDev = Device.Instance();
+        if (gameDev == null || gameDev->D3D11Forwarder == null)
+            throw new InvalidOperationException("Game D3D11 device unavailable.");
+        var dev = (ID3D11Device*)gameDev->D3D11Forwarder;
+
+        IDXGIDevice* dxgi = null;
+        dev->QueryInterface(__uuidof<IDXGIDevice>(), (void**)&dxgi);
+        try {
+            if (dxgi == null)
+                throw new InvalidOperationException("QueryInterface(IDXGIDevice) failed");
+            var hr2 = CreateDirect3D11DeviceFromDXGIDevice((IntPtr)dxgi, out var ptr);
+            if (hr2 < 0 || ptr == IntPtr.Zero)
+                throw new InvalidOperationException($"CreateDirect3D11DeviceFromDXGIDevice failed: 0x{hr2:X8}");
+            winrtDevice = (IDirect3DDevice)Marshal.GetObjectForIUnknown(ptr);
+            Marshal.Release(ptr);
+        } finally {
+            if (dxgi != null)
+                dxgi->Release();
+        }
+    }
+
+    private Task CreateCaptureItemAsync() {
+        var cfg = plugin.Config;
+        var hwnd = Process.GetCurrentProcess().MainWindowHandle;
+        cropX = 0;
+        cropY = 0;
+
+        var interop = GetCaptureItemInterop();
+        var iid = IidGraphicsCaptureItem;
+
+        if (cfg.CaptureSource != CaptureSourceMode.Display) {
+            var hr = interop.CreateForWindow(hwnd, ref iid, out var ptr);
+            if (hr >= 0 && ptr != IntPtr.Zero) {
+                item = (GraphicsCaptureItem)Marshal.GetObjectForIUnknown(ptr);
+                Marshal.Release(ptr);
+                return Task.CompletedTask;
+            }
+
+            Service.PluginLog.Warning($"DeathViewer: CreateForWindow failed (0x{(uint)hr:X8}), falling back to monitor capture");
+        }
+
+        // Fallback / display mode: capture the monitor containing the game window, crop to the window rect.
+        GetWindowRect(hwnd, out var winRect);
+        var hmon = MonitorFromWindow(hwnd, 2 /* MONITOR_DEFAULTTONEAREST */);
+        var mi = new MonitorInfo { cbSize = (uint)Marshal.SizeOf<MonitorInfo>() };
+        GetMonitorInfoW(hmon, ref mi);
+        var hr2 = interop.CreateForMonitor(hmon, ref iid, out var ptr2);
+        if (hr2 < 0 || ptr2 == IntPtr.Zero)
+            throw new InvalidOperationException($"Could not create a capture item: 0x{(uint)hr2:X8}");
+        item = (GraphicsCaptureItem)Marshal.GetObjectForIUnknown(ptr2);
+        Marshal.Release(ptr2);
+        cropX = Math.Max(0, winRect.left - mi.rcMonitor.left);
+        cropY = Math.Max(0, winRect.top - mi.rcMonitor.top);
+        return Task.CompletedTask;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinRect {
+        public int left, top, right, bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo {
+        public uint cbSize;
+        public WinRect rcMonitor;
+        public WinRect rcWork;
+        public uint dwFlags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out WinRect rect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfoW(IntPtr hmon, ref MonitorInfo mi);
+
+    private void StartFfmpeg() {
+        var cfg = plugin.Config;
+        var scale = Math.Clamp(cfg.ScalePercent, 10, 100) / 100.0;
+        var vf = string.Empty;
+        if (cropX != 0 || cropY != 0)
+            vf = $"crop={Math.Max(1, width - cropX)}:{Math.Max(1, height - cropY)}:{cropX}:{cropY},";
+        vf += $"scale=iw*{scale}:ih*{scale}:flags=lanczos";
+        var segPattern = Path.Combine(segDir, "seg%05d.mp4").Replace('\\', '/');
+        var args = $"-hide_banner -loglevel error " +
+                   $"-f rawvideo -pix_fmt bgra -s {width}x{height} -r {Math.Clamp(cfg.Fps, 1, 240)} -i pipe:0 " +
+                   $"-vf \"{vf}\" -c:v libx264 -preset veryfast -crf {Math.Clamp(cfg.Crf, 0, 51)} -pix_fmt yuv420p -an " +
+                   $"-f segment -segment_time {SegmentSeconds} -reset_timestamps 1 \"{segPattern}\"";
+        StartFfmpegProcess(args);
+    }
+
+    private void RestartFfmpeg() {
+        lock (sync) {
+            try {
+                if (ffmpeg is { HasExited: false }) {
+                    ffmpegStdin?.Close();
+                    ffmpeg.WaitForExit(3000);
+                    if (!ffmpeg.HasExited)
+                        ffmpeg.Kill();
+                }
+            } catch { }
+            ffmpeg?.Dispose();
+            ffmpeg = null;
+            ffmpegStdin = null;
+            foreach (var f in Directory.GetFiles(segDir, "seg*.mp4"))
+                File.Delete(f);
+            StartFfmpeg();
+        }
+    }
+
+    private void StartFfmpegProcess(string args) {
+        var psi = new ProcessStartInfo {
+            FileName = ffmpegPath!,
+            Arguments = args,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        ffmpeg = Process.Start(psi);
+        ffmpegStdin = ffmpeg?.StandardInput.BaseStream;
+        if (ffmpeg != null) {
+            _ = Task.Run(async () => {
+                try {
+                    var err = await ffmpeg.StandardError.ReadToEndAsync();
+                    if (!string.IsNullOrWhiteSpace(err))
+                        Service.PluginLog.Warning($"DeathViewer ffmpeg: {err}");
+                } catch { }
+            });
+        }
+    }
+
+    private void OnItemClosed(GraphicsCaptureItem sender, object args) {
+        Service.PluginLog.Warning("DeathViewer: capture item closed");
+        lock (sync) running = false;
+    }
+
+    private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args) {
+        if (disposed)
+            return;
+        try {
+            var cfg = plugin.Config;
+            var fps = Math.Clamp(cfg.Fps, 1, 240);
+            var now = DateTime.UtcNow;
+            if ((now - lastFrameTime).TotalMilliseconds < 1000.0 / fps - 2)
+                return;
+            lastFrameTime = now;
+
+            using var frame = sender.TryGetNextFrame();
+            if (frame == null)
+                return;
+
+            ProcessFrameAsync(frame).Wait();
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, "DeathViewer: frame processing failed");
+        }
+    }
+
+    private async Task ProcessFrameAsync(Direct3D11CaptureFrame frame) {
+        using var bitmap = await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface, BitmapAlphaMode.Ignore);
+        var size = frame.ContentSize;
+        var buffer = new Windows.Storage.Streams.Buffer((uint)(size.Width * size.Height * 4));
+        bitmap.CopyToBuffer(buffer);
+        using var reader = DataReader.FromBuffer(buffer);
+        var bytes = new byte[buffer.Length];
+        reader.ReadBytes(bytes);
+        lock (sync) {
+            if (!running || ffmpegStdin == null || ffmpeg is not { HasExited: false })
+                return;
+            ffmpegStdin.Write(bytes, 0, bytes.Length);
+            ffmpegStdin.Flush();
+        }
+    }
+
+    /// <summary>Assembles the last BufferSeconds of segments into the final mp4. Returns the output path or null.</summary>
+    public async Task<string?> FinalizeRecordingAsync(string playerName, DateTime deathTime, CancellationToken ct = default) {
+        if (ffmpegPath == null)
+            return null;
+        try {
+            var cfg = plugin.Config;
+            Directory.CreateDirectory(cfg.OutputDirectory);
+            var keepCount = (int)Math.Ceiling(Math.Max(1, cfg.BufferSeconds) / (double)SegmentSeconds) + 1;
+            string[] files;
+            lock (sync)
+                files = Directory.GetFiles(segDir, "seg*.mp4").OrderBy(f => f, StringComparer.Ordinal).ToArray();
+            if (files.Length == 0)
+                return null;
+            var keep = files.Skip(Math.Max(0, files.Length - keepCount)).ToArray();
+
+            var name = $"Death_{Sanitize(playerName)}_{deathTime:yyyyMMdd-HHmmss}.mp4";
+            var outPath = Path.Combine(cfg.OutputDirectory, name);
+            var listPath = Path.Combine(segDir, "concat.txt");
+            File.WriteAllLines(listPath, keep.Select(f => $"file '{f.Replace('\\', '/').Replace("'", "'\\\\''")}'"));
+
+            var outArg = outPath.Replace('\\', '/');
+            var listArg = listPath.Replace('\\', '/');
+            // First try stream copy (fast), fall back to re-encode if the cut is not clean.
+            var ok = await RunFfmpegAsync($"-y -hide_banner -loglevel error -f concat -safe 0 -i \"{listArg}\" -c copy -movflags +faststart \"{outArg}\"", ct);
+            if (!ok || !File.Exists(outPath) || new FileInfo(outPath).Length == 0) {
+                File.Delete(outPath);
+                ok = await RunFfmpegAsync($"-y -hide_banner -loglevel error -f concat -safe 0 -i \"{listArg}\" -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -an -movflags +faststart \"{outArg}\"", ct);
+            }
+
+            if (ok && File.Exists(outPath)) {
+                Service.PluginLog.Information($"DeathViewer: saved recording {outPath}");
+                return outPath;
+            }
+
+            Service.PluginLog.Warning("DeathViewer: failed to assemble recording");
+            return null;
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, "DeathViewer: finalize recording failed");
+            return null;
+        }
+    }
+
+    private async Task<bool> RunFfmpegAsync(string args, CancellationToken ct) {
+        try {
+            var psi = new ProcessStartInfo {
+                FileName = ffmpegPath!,
+                Arguments = args,
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            using var p = Process.Start(psi);
+            if (p == null)
+                return false;
+            await p.WaitForExitAsync(ct);
+            if (p.ExitCode != 0) {
+                var err = await p.StandardError.ReadToEndAsync(ct);
+                Service.PluginLog.Warning($"DeathViewer ffmpeg: {err}");
+            }
+            return p.ExitCode == 0;
+        } catch {
+            return false;
+        }
+    }
+
+    /// <summary>Deletes segments beyond the rolling buffer window.</summary>
+    public void Janitor() {
+        try {
+            if (segDir.Length == 0 || !Directory.Exists(segDir))
+                return;
+            var cfg = plugin.Config;
+            var keepCount = (int)Math.Ceiling(Math.Max(1, cfg.BufferSeconds) / (double)SegmentSeconds) + 1;
+            string[] files;
+            lock (sync)
+                files = Directory.GetFiles(segDir, "seg*.mp4").OrderBy(f => f, StringComparer.Ordinal).ToArray();
+            foreach (var f in files.Take(Math.Max(0, files.Length - keepCount)))
+                File.Delete(f);
+
+            // Purge old recordings
+            if (cfg.KeepRecordingsDays > 0 && Directory.Exists(cfg.OutputDirectory)) {
+                var cutoff = DateTime.Now - TimeSpan.FromDays(cfg.KeepRecordingsDays);
+                foreach (var f in Directory.GetFiles(cfg.OutputDirectory, "*.mp4")) {
+                    if (File.GetLastWriteTime(f) < cutoff) {
+                        File.Delete(f);
+                        var sidecar = Path.ChangeExtension(f, ".death.json");
+                        if (File.Exists(sidecar))
+                            File.Delete(sidecar);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, "DeathViewer: janitor failed");
+        }
+    }
+
+    private static string Sanitize(string name) {
+        foreach (var c in Path.GetInvalidFileNameChars())
+            name = name.Replace(c, '_');
+        return string.IsNullOrWhiteSpace(name) ? "player" : name;
+    }
+
+    public void Dispose() {
+        disposed = true;
+        Stop();
+    }
+}

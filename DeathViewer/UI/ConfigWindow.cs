@@ -1,0 +1,150 @@
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Windowing;
+using DeathViewer.Capture;
+
+namespace DeathViewer.UI;
+
+public class ConfigWindow : Window {
+    private readonly Plugin plugin;
+
+    public ConfigWindow(Plugin plugin) : base("DeathViewer Config###deathviewerConfig") {
+        this.plugin = plugin;
+        SizeConstraints = new WindowSizeConstraints {
+            MinimumSize = new System.Numerics.Vector2(480, 400),
+            MaximumSize = new System.Numerics.Vector2(float.MaxValue, float.MaxValue),
+        };
+    }
+
+    public override void Draw() {
+        var cfg = plugin.Config;
+
+        if (ImGui.CollapsingHeader("Recording", ImGuiTreeNodeFlags.DefaultOpen)) {
+            var enabled = cfg.RecordingEnabled;
+            if (ImGui.Checkbox("Record continuously (rolling buffer)", ref enabled)) {
+                cfg.RecordingEnabled = enabled;
+                cfg.Save();
+                if (enabled)
+                    _ = plugin.Engine.StartAsync();
+                else
+                    plugin.Engine.Stop();
+            }
+
+            ImGui.TextDisabled(plugin.Engine.IsRunning
+                ? $"Recording: ACTIVE ({plugin.Engine.FfmpegPath})"
+                : $"Recording: {(plugin.Engine.LastError ?? "inactive")}");
+
+            var buffer = cfg.BufferSeconds;
+            if (ImGui.SliderInt("Buffer length (seconds of video kept for each death)##buffer", ref buffer, 5, 300)) {
+                cfg.BufferSeconds = buffer;
+                cfg.Save();
+            }
+
+            var fps = cfg.Fps;
+            if (ImGui.SliderInt("Capture FPS##fps", ref fps, 10, 60)) {
+                cfg.Fps = fps;
+                cfg.Save();
+            }
+
+            var crf = cfg.Crf;
+            if (ImGui.SliderInt("Quality (CRF, lower = bigger file)##crf", ref crf, 18, 35)) {
+                cfg.Crf = crf;
+                cfg.Save();
+            }
+
+            var scale = cfg.ScalePercent;
+            if (ImGui.SliderInt("Resolution scale %##scale", ref scale, 25, 100)) {
+                cfg.ScalePercent = scale;
+                cfg.Save();
+            }
+
+            ImGui.Text("Output folder:");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(320);
+            var dir = cfg.OutputDirectory;
+            if (ImGui.InputText("##outdir", ref dir, 512)) {
+                cfg.OutputDirectory = dir;
+                cfg.Save();
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("Open"))
+                DeathNotifier.OpenFolder(cfg.OutputDirectory);
+
+            ImGui.Text("ffmpeg path (empty = auto-detect):");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(320);
+            var ff = cfg.FfmpegPath;
+            if (ImGui.InputText("##ffmpeg", ref ff, 512)) {
+                cfg.FfmpegPath = ff;
+                cfg.Save();
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("Auto-detect"))
+                cfg.FfmpegPath = FfmpegLocator.Find(cfg.FfmpegPath) ?? string.Empty;
+            ImGui.SameLine();
+            if (ImGui.Button("Download ffmpeg")) {
+                var configDir = Service.PluginInterface.GetPluginConfigDirectory();
+                _ = Task.Run(async () => {
+                    var path = await FfmpegLocator.DownloadAsync(Path.Combine(configDir, "bin"));
+                    if (path != null) {
+                        cfg.FfmpegPath = path;
+                        cfg.Save();
+                    }
+                });
+            }
+
+            var keep = cfg.KeepRecordingsDays;
+            if (ImGui.InputInt("Delete recordings older than (days, 0 = never)##keep", ref keep)) {
+                cfg.KeepRecordingsDays = Math.Max(0, keep);
+                cfg.Save();
+            }
+
+            var src = (int)cfg.CaptureSource;
+            if (ImGui.Combo("Capture source##src", ref src, "Game window\0Picked window\0Whole display\0")) {
+                cfg.CaptureSource = (CaptureSourceMode)src;
+                cfg.Save();
+                _ = plugin.Engine.StartAsync();
+            }
+            if (cfg.CaptureSource == CaptureSourceMode.PickedWindow) {
+                if (ImGui.Button("Pick window to record..."))
+                    _ = plugin.Engine.PickWindowAsync();
+            }
+        }
+
+        if (ImGui.CollapsingHeader("Chat links on death", ImGuiTreeNodeFlags.DefaultOpen)) {
+            var announce = cfg.AnnounceInChat;
+            if (ImGui.Checkbox("Print clickable links when someone dies", ref announce)) {
+                cfg.AnnounceInChat = announce;
+                cfg.Save();
+            }
+
+            var scope = (int)cfg.AnnounceFor;
+            if (ImGui.Combo("Announce for##scope", ref scope, "Just me\0My party\0Everyone\0")) {
+                cfg.AnnounceFor = (AnnounceScope)scope;
+                cfg.Save();
+            }
+
+            var requireDr = cfg.RequireDeathRecap;
+            if (ImGui.Checkbox("Only when DeathRecap is installed and loaded", ref requireDr)) {
+                cfg.RequireDeathRecap = requireDr;
+                cfg.Save();
+            }
+
+            if (ImGui.Button("Open replay of last death"))
+                Service.CommandManager.ProcessCommand("/deathviewer replay");
+            ImGui.SameLine();
+            if (ImGui.Button("Open recordings window"))
+                plugin.RecordingsWindow.Toggle();
+        }
+
+        if (ImGui.CollapsingHeader("ARealmRecorded (other players' perspectives)")) {
+            var arr = Service.PluginInterface.InstalledPlugins.FirstOrDefault(p => p.InternalName == "ARealmRecorded");
+            ImGui.TextWrapped(arr == null
+                ? "ARealmRecorded is not installed. It records your own client's view; to watch from another player's perspective, ask them for their .dat replay file and drop it into the replay folder below."
+                : "ARealmRecorded is installed. Its replay folder:");
+            ImGui.SameLine();
+            if (ImGui.Button("Open ARR replay folder"))
+                RecordingsWindow.OpenArrFolder();
+            ImGui.TextDisabled(RecordingsWindow.ArrReplayFolder ?? "(unknown)");
+        }
+    }
+}

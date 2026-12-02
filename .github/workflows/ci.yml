@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      DALAMUD_HOME: /tmp/dalamud
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download Dalamud
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${DALAMUD_HOME}"
+          curl --fail --location --show-error --silent \
+            https://goatcorp.github.io/dalamud-distrib/latest.zip \
+            --output "${RUNNER_TEMP}/dalamud.zip"
+          unzip -q "${RUNNER_TEMP}/dalamud.zip" -d "${DALAMUD_HOME}"
+
+      - name: Restore
+        run: dotnet restore DeathViewer/DeathViewer.csproj -p:EnableWindowsTargeting=true
+
+      - name: Build and package
+        run: dotnet build DeathViewer/DeathViewer.csproj --configuration Release --no-restore -p:EnableWindowsTargeting=true
+
+      - name: Verify package zip exists
+        run: test -f DeathViewer/bin/Release/DeathViewer/latest.zip

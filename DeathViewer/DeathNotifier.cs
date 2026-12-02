@@ -1,0 +1,175 @@
+using System.Diagnostics;
+using Dalamud.Game.Text;
+using Dalamud.Game.Text.SeStringHandling;
+using Dalamud.Game.Text.SeStringHandling.Payloads;
+using DeathViewer.Game;
+using Newtonsoft.Json;
+
+namespace DeathViewer;
+
+/// <summary>
+/// Receives deaths from <see cref="CombatEventCapture"/>, triggers the recording
+/// finalization and prints the clickable chat links (video / replay / folder).
+/// </summary>
+public class DeathNotifier {
+    private readonly Plugin plugin;
+    private DalamudLinkPayload linkPayload = null!;
+
+    public readonly List<DeathRecord> Deaths = new();
+
+    public DeathNotifier(Plugin plugin) {
+        this.plugin = plugin;
+    }
+
+    public void Initialize() {
+        linkPayload = Service.ChatGui.AddChatLinkHandler(0, OnLinkClick);
+    }
+
+    public void Dispose() {
+        Service.ChatGui.RemoveChatLinkHandler(0);
+    }
+
+    public void OnDeath(DeathRecord death) {
+        lock (Deaths) {
+            Deaths.Insert(0, death);
+            if (Deaths.Count > Math.Max(1, plugin.Config.KeepDeaths))
+                Deaths.RemoveRange(Math.Max(1, plugin.Config.KeepDeaths), Deaths.Count - Math.Max(1, plugin.Config.KeepDeaths));
+        }
+
+        // Kick off video assembly in the background; the link waits on this task.
+        if (plugin.Engine.IsRunning) {
+            death.VideoTask = Task.Run(async () => {
+                death.VideoPath = await plugin.Engine.FinalizeRecordingAsync(death.PlayerName, death.TimeOfDeath);
+                WriteSidecar(death);
+            });
+        }
+
+        if (ShouldAnnounceInChat(death))
+            PrintLinks(death);
+    }
+
+    private bool ShouldAnnounceInChat(DeathRecord death) {
+        var cfg = plugin.Config;
+        if (!cfg.AnnounceInChat)
+            return false;
+        if (cfg.RequireDeathRecap && !DeathRecapPresent())
+            return false;
+        return cfg.AnnounceFor switch {
+            AnnounceScope.Self => Service.ObjectTable.LocalPlayer?.EntityId == death.PlayerId,
+            AnnounceScope.Party => IsInParty(death.PlayerId),
+            _ => true,
+        };
+    }
+
+    private static bool DeathRecapPresent() =>
+        Service.PluginInterface.InstalledPlugins.Any(p =>
+            p.InternalName.Equals("DeathRecap", StringComparison.OrdinalIgnoreCase) && p.IsLoaded);
+
+    private static bool IsInParty(uint entityId) {
+        var party = Service.PartyList;
+        if (party.Length == 0)
+            return entityId == Service.ObjectTable.LocalPlayer?.EntityId;
+        for (var i = 0; i < party.Length; i++)
+            if (party[i].EntityId == entityId)
+                return true;
+        return false;
+    }
+
+    private void PrintLinks(DeathRecord death) {
+        var cfg = plugin.Config;
+        var msg = new SeString(
+            new TextPayload("[DeathViewer] "),
+            linkPayload, new UIForegroundPayload(710), new TextPayload("[▶ Video]"), new UIForegroundPayload(0),
+            new DeathViewerLinkPayload(death.TimeOfDeath.Ticks, DeathViewerLinkPayload.ActionVideo), RawPayload.LinkTerminator,
+            new TextPayload(" "),
+            linkPayload, new UIForegroundPayload(710), new TextPayload("[Replay]"), new UIForegroundPayload(0),
+            new DeathViewerLinkPayload(death.TimeOfDeath.Ticks, DeathViewerLinkPayload.ActionReplay), RawPayload.LinkTerminator,
+            new TextPayload(" "),
+            linkPayload, new UIForegroundPayload(710), new TextPayload("[Folder]"), new UIForegroundPayload(0),
+            new DeathViewerLinkPayload(death.TimeOfDeath.Ticks, DeathViewerLinkPayload.ActionFolder), RawPayload.LinkTerminator,
+            new TextPayload(" "),
+            new UIForegroundPayload(1), new TextPayload(death.PlayerName), new UIForegroundPayload(0),
+            new TextPayload(" has died"));
+        Service.ChatGui.Print(new XivChatEntry { Message = msg, Type = cfg.ChatType });
+    }
+
+    public void OnLinkClick(uint cmdId, SeString msg) {
+        try {
+            var raw = msg.Payloads.OfType<RawPayload>().LastOrDefault();
+            if (raw == null || DeathViewerLinkPayload.Decode(raw) is not { } payload)
+                return;
+
+            DeathRecord? death;
+            lock (Deaths)
+                death = Deaths.FirstOrDefault(d => d.TimeOfDeath.Ticks == payload.DeathTicks);
+            if (death == null)
+                return;
+
+            switch (payload.Action) {
+                case DeathViewerLinkPayload.ActionVideo:
+                    OpenVideo(death);
+                    break;
+                case DeathViewerLinkPayload.ActionReplay:
+                    plugin.ReplayWindow.ShowDeath(death);
+                    break;
+                case DeathViewerLinkPayload.ActionFolder:
+                    OpenFolder(plugin.Config.OutputDirectory);
+                    break;
+            }
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, "DeathViewer: link click failed");
+        }
+    }
+
+    private void OpenVideo(DeathRecord death) {
+        var task = death.VideoTask;
+        if (task != null) {
+            try {
+                if (!task.Wait(TimeSpan.FromSeconds(60)))
+                    Service.ChatGui.PrintError("[DeathViewer] Recording is still being saved, try again in a moment.");
+            } catch (Exception e) {
+                Service.PluginLog.Error(e, "DeathViewer: waiting for recording failed");
+            }
+        }
+
+        if (death.VideoPath is { } path && File.Exists(path)) {
+            try {
+                Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+            } catch (Exception e) {
+                Service.ChatGui.PrintError($"[DeathViewer] Could not open video: {e.Message}");
+            }
+        } else if (plugin.Engine.IsRunning) {
+            Service.ChatGui.PrintError("[DeathViewer] No recording was captured for this death.");
+        } else {
+            Service.ChatGui.PrintError("[DeathViewer] Recording is disabled or ffmpeg was not found - see /deathviewer config.");
+        }
+    }
+
+    public static void OpenFolder(string path) {
+        try {
+            Directory.CreateDirectory(path);
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+        } catch (Exception e) {
+            Service.ChatGui.PrintError($"[DeathViewer] Could not open folder: {e.Message}");
+        }
+    }
+
+    private static void WriteSidecar(DeathRecord death) {
+        try {
+            if (death.VideoPath == null)
+                return;
+            var sidecar = Path.ChangeExtension(death.VideoPath, ".death.json");
+            var data = new {
+                death.PlayerName,
+                death.TimeOfDeath,
+                Video = Path.GetFileName(death.VideoPath),
+                Events = death.Events.Select(e => new {
+                    e.Time, e.Source, e.Action, e.Amount, e.Crit, e.DirectHit, Kind = e.Kind.ToString(),
+                }),
+            };
+            File.WriteAllText(sidecar, JsonConvert.SerializeObject(data, Formatting.Indented));
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, "DeathViewer: failed to write sidecar json");
+        }
+    }
+}

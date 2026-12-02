@@ -1,0 +1,67 @@
+# DeathViewer
+
+A [Dalamud](https://github.com/goatcorp/Dalamud) plugin that acts as a companion to
+[DeathRecap](https://github.com/Kouzukii/ffxiv-deathrecap): whenever a death is
+reported, DeathViewer prints clickable chat links next to it:
+
+- **[▶ Video]** — opens a video recording of the last N seconds before the death
+- **[Replay]** — opens an fflogs-style in-game replay (damage-over-time chart + event table)
+- **[Folder]** — opens the folder where recordings are stored
+
+## Features
+
+- **Rolling video buffer**: the game window (or any window you pick, e.g. a
+  [Mask of Kefka](https://github.com/doomzao/mask-of-kefka) mirror window) is captured
+  continuously via the Windows Graphics Capture API and piped into ffmpeg. Only the last
+  `BufferSeconds` (default **30**, configurable) are kept; on death they are assembled
+  into an mp4 in your configured output folder (default `Videos\DeathViewer`).
+- **Chat links**: uses Dalamud's clickable chat-link payloads, same mechanism DeathRecap
+  uses for its "[ Show Death Recap ]" link. Death detection hooks the same game packets
+  DeathRecap hooks, so the links appear exactly when DeathRecap reports a death.
+- **fflogs-style replay**: a damage-over-time chart plus a table of damage/heals/DoTs/HoTs
+  with icons, crits and direct hits, in the style of [Better Deaths](https://github.com/Nainaiowo/better-deaths).
+- **ARealmRecorded integration**: recordings from *another player's* perspective require
+  that player's own [ARealmRecorded](https://github.com/UnknownX7/ARealmRecorded) `.dat`
+  file (ARR records each client's own view and has no IPC/sharing). Drop a shared `.dat`
+  into the ARR replay folder (`<My Games>\FINAL FANTASY XIV - A Realm Reborn\replay`) —
+  the config window has a button that opens it. You can also share DeathViewer mp4s directly.
+
+## Install / auto-updates
+
+In Dalamud's plugin installer, add this as a **custom repository**:
+
+```
+https://github.com/claderino/DeathViewer/releases/latest/download/pluginmaster.json
+```
+
+The `latest` GitHub release is overwritten on every push to `main` by
+`.github/workflows/release.yml`, so Dalamud will offer automatic updates.
+
+## Configuration (`/deathviewer` or `/dv`)
+
+| Option | Default | Description |
+| --- | --- | --- |
+| Record continuously | on | Rolling buffer; start/stop with `/dv record on|off` |
+| Buffer length | 30 s | How much video is kept per death |
+| Capture FPS | 30 | Frame rate fed to the encoder |
+| Quality (CRF) | 23 | x264 CRF, lower = better/bigger |
+| Resolution scale | 100 % | Downscale before encoding |
+| Output folder | `Videos\DeathViewer` | Where death mp4s are saved |
+| ffmpeg path | auto | Empty = auto-detect (PATH, OBS, winget); can download a static build |
+| Capture source | game window | Game window, a picked window, or the whole display |
+| Announce for | everyone | Just me / my party / everyone |
+| Only when DeathRecap is loaded | off | Restrict chat links to when DeathRecap is installed |
+
+## Requirements
+
+- Windows 10 1809+ (window capture prefers 20348+; falls back to display capture + crop)
+- ffmpeg (auto-detected, or downloaded via the config window)
+
+## Development
+
+```
+dotnet build DeathViewer/DeathViewer.csproj -c Release
+```
+
+The packaged zip is produced by DalamudPackager at
+`DeathViewer/bin/Release/DeathViewer/latest.zip`.
