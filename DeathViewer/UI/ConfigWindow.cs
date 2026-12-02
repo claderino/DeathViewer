@@ -166,7 +166,13 @@ public class ConfigWindow : Window {
 
             ImGui.TextWrapped("The .dat uses the game's own duty-replay recorder (same as ARealmRecorded). " +
                                 "Files are copied from the game's replay folder into the output folder. " +
-                                "Play them back in ARealmRecorded, then use the party camera panel to swing the view to any party member.");
+                                "Play them back with the ▶ Play button (or in ARealmRecorded), then use the party camera panel to swing the view to any party member.");
+            var replayOn = Service.GameConfig.TryGet(Dalamud.Game.Config.UiConfigOption.ContentsReplayEnable, out uint v) && v != 0;
+            ImGui.TextDisabled(replayOn
+                ? "In-game 'Contents Replay' recording setting: ON"
+                : "In-game 'Contents Replay' recording setting: OFF (recording will not start)");
+            if (!replayOn && ImGui.Button("Enable in-game replay recording setting"))
+                Service.GameConfig.Set(Dalamud.Game.Config.UiConfigOption.ContentsReplayEnable, 1u);
         }
 
         if (ImGui.CollapsingHeader("Logging")) {

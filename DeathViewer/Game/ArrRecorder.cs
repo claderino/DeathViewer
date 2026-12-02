@@ -1,5 +1,7 @@
+using Dalamud.Game.Config;
 using Dalamud.Hooking;
 using FFXIVClientStructs.FFXIV.Client.System.Framework;
+using Hypostasis.Game;
 using Hypostasis.Game.Structures;
 using Lumina.Excel.Sheets;
 
@@ -19,6 +21,12 @@ public unsafe class ArrRecorder : IDisposable {
     private Hook<ContentsReplayModule.OnZoneInPacketDelegate>? zoneInHook;
     private readonly HashSet<string> copiedFiles = new(StringComparer.OrdinalIgnoreCase);
     private DateTime lastScan = DateTime.MinValue;
+
+    // Same patches ARealmRecorded applies to make the game's duty recorder start
+    // immediately and silently (no "commence record ready check" toast).
+    private AsmPatch? alwaysRecordPatch;
+    private AsmPatch? removeRecordReadyToastPatch;
+    private AsmPatch? removeReplayableContentCheckPatch;
 
     public ArrRecorder(Plugin plugin) {
         this.plugin = plugin;
@@ -52,6 +60,16 @@ public unsafe class ArrRecorder : IDisposable {
                 return;
             }
 
+            // Skip the game's record-ready gate/toast so BeginRecording works immediately.
+            alwaysRecordPatch = Patches.TryPatch("24 06 3C 02 75 29", new byte?[] { 0xEB, 0x25 });
+            removeRecordReadyToastPatch = Patches.TryPatch("BA CB 07 00 00 48 8B CF E8",
+                new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
+            removeReplayableContentCheckPatch = Patches.TryPatch("F6 40 ?? 02 74 04 B0 01 EB 02 32 C0 40 84 FF",
+                new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
+
+            if (Service.GameConfig.TryGet(UiConfigOption.ContentsReplayEnable, out uint replayEnabled) && replayEnabled == 0)
+                DvLog.Warn("In-game 'Contents Replay' recording setting (UiConfig ContentsReplayEnable) is OFF - .dat recording will not start. Enable it in the config window or System Configuration.");
+
             ContentsReplayModule.onZoneInPacket.CreateHook(OnZoneInPacketDetour);
             zoneInHook = ContentsReplayModule.onZoneInPacket.Hook;
             zoneInHook?.Enable();
@@ -80,6 +98,7 @@ public unsafe class ArrRecorder : IDisposable {
             var header = module->replayHeader;
             header.localCID = 0; // don't bind the replay to our character
             module->replayHeader = header;
+            DvLog.Info($"packet replay: recording started for content {id} (IsRecording={module->IsRecording})");
         } catch (Exception e) {
             DvLog.Error(e, "DeathViewer: error in OnZoneInPacket detour");
         }
@@ -116,6 +135,9 @@ public unsafe class ArrRecorder : IDisposable {
     public void Dispose() {
         try {
             zoneInHook?.Dispose();
+            alwaysRecordPatch?.Dispose();
+            removeRecordReadyToastPatch?.Dispose();
+            removeReplayableContentCheckPatch?.Dispose();
         } catch {
             // ignored
         }

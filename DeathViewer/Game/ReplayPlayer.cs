@@ -98,31 +98,9 @@ public unsafe class ReplayPlayer : IDisposable {
         }
     }
 
-    private static AsmPatch? TryPatch(string sig, byte?[] bytes) {
-        try {
-            var p = new AsmPatch(sig, bytes, true);
-            if (!p.IsValid) {
-                p.Dispose();
-                DvLog.Warn($"DeathViewer: asm patch sig not found: {sig}");
-                return null;
-            }
+    private static AsmPatch? TryPatch(string sig, byte?[] bytes) => Patches.TryPatch(sig, bytes);
 
-            return p;
-        } catch (Exception e) {
-            DvLog.Warn($"DeathViewer: asm patch failed for {sig}: {e.Message}");
-            return null;
-        }
-    }
-
-    private static AsmPatch? TryPatch(nint address, byte?[] bytes) {
-        try {
-            var p = new AsmPatch(address, bytes, true);
-            return p.IsValid ? p : null;
-        } catch (Exception e) {
-            DvLog.Warn($"DeathViewer: asm patch failed at 0x{address:X}: {e.Message}");
-            return null;
-        }
-    }
+    private static AsmPatch? TryPatch(nint address, byte?[] bytes) => Patches.TryPatch(address, bytes);
 
     /// <summary>Starts playback of the given .dat file through the game's replay system.</summary>
     public bool Play(string path) {
