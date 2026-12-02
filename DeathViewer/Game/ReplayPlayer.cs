@@ -28,6 +28,11 @@ public unsafe class ReplayPlayer : IDisposable {
     private Hook<ContentsReplayModule.GetReplayDataSegmentDelegate>? getSegmentHook;
     private AsmPatch? segmentRedirectPatch;
 
+    // displaySelectedDutyRecording (call target of "E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? 39 6E 34"),
+    // resolved manually because Dalamud's [Signature] does not follow E8 call sites.
+    private delegate void DisplaySelectedDutyRecordingDelegate(nint agent);
+    private DisplaySelectedDutyRecordingDelegate? displaySelectedDutyRecording;
+
     // Seek-speed patches (same as ARealmRecorded) - created lazily, a failed scan must never break plugin load.
     private AsmPatch? removeProcessingLimitPatch;
     private AsmPatch? removeProcessingLimitPatch2;
@@ -77,6 +82,15 @@ public unsafe class ReplayPlayer : IDisposable {
             removeProcessingLimitPatch = TryPatch("41 FF C7 48 39 43 38", new byte?[] { 0x90, 0x90, 0x90 });
             removeProcessingLimitPatch2 = TryPatch("0F 87 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 33 F6", new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
             forceFastForwardPatch = TryPatch("0F 83 ?? ?? ?? ?? 41 0F B7 46 02 4D 8D 46 0C", new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
+
+            // Resolve displaySelectedDutyRecording (call target of the E8 pattern).
+            try {
+                var callSite = Service.SigScanner.ScanModule("E8 ?? ?? ?? ?? E9 ?? ?? ?? ?? 39 6E 34");
+                var rel = Marshal.ReadInt32(callSite + 1);
+                displaySelectedDutyRecording = Marshal.GetDelegateForFunctionPointer<DisplaySelectedDutyRecordingDelegate>(callSite + 5 + rel);
+            } catch (Exception e) {
+                DvLog.Warn($"DeathViewer: displaySelectedDutyRecording not resolved ({e.Message}) - playback falls back to direct requestPlayback");
+            }
 
             initialized = true;
             DvLog.Info("native .dat playback ready.");
@@ -133,10 +147,35 @@ public unsafe class ReplayPlayer : IDisposable {
             selectedHeader.localCID = Service.PlayerState.ContentId; // game requires it to match
             SetSavedReplayCids(module, Service.PlayerState.ContentId);
 
-            ContentsReplayModule.requestPlayback.Invoke(module, CustomSlot);
+            // ARR-style: drive the vanilla ContentsReplaySetting menu agent. Calling
+            // requestPlayback directly is refused by the game (returns false) unless the
+            // menu state is set up - the agent path runs the game's own flow.
+            var started = false;
+            try {
+                var addon = Service.GameGui.GetAddonByName("ContentsReplaySetting");
+                var agent = addon.Address != 0 && displaySelectedDutyRecording != null
+                    ? Service.GameGui.FindAgentInterface(addon).Address
+                    : 0;
+                if (agent != 0) {
+                    var prevHeader = module->savedReplayHeaders[0];
+                    module->savedReplayHeaders[0] = selectedHeader;
+                    *(byte*)(agent + 0x2C) = 0;  // selected slot
+                    *(byte*)(agent + 0x2A) = 1;  // menu state flag
+                    displaySelectedDutyRecording!(agent);
+                    module->savedReplayHeaders[0] = prevHeader;
+                    *(byte*)(agent + 0x2C) = CustomSlot;
+                    started = true;
+                }
+            } catch (Exception e) {
+                DvLog.Warn($"agent playback path failed ({e.Message}), falling back to direct requestPlayback");
+            }
+
+            if (!started)
+                ContentsReplayModule.requestPlayback.Invoke(module, CustomSlot);
+
             DvLog.Info($"DeathViewer: playback requested for {path} (InPlayback={module->InPlayback})");
             if (!module->InPlayback)
-                Service.ChatGui.PrintError("[DeathViewer] The game refused playback - leave the duty first (vanilla replays only start outside the instance), then click Play .dat again.");
+                Service.ChatGui.PrintError("[DeathViewer] The game refused playback - make sure you are not inside the duty (replays start from the overworld/inn), then click Play .dat again.");
             return true;
         } catch (Exception e) {
             DvLog.Error(e, "failed to start playback");
