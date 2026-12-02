@@ -154,8 +154,22 @@ public sealed class Plugin : IDalamudPlugin {
     private DateTime lastJanitorRun = DateTime.MinValue;
     private DateTime lastPositionSample = DateTime.MinValue;
     private DateTime lastReplaySettingWarn = DateTime.MinValue;
+    private bool replayKickDone;
 
     private void OnFrameworkUpdate(IFramework framework) {
+        // Once per login: if we are already inside a duty when the plugin loads/setting is
+        // already ON, no zone-in packet will fire - kick the .dat recorder directly.
+        if (!replayKickDone && Service.ClientState.IsLoggedIn) {
+            replayKickDone = true;
+            if (Config.RecordPacketReplay) {
+                try {
+                    ArrRecorder.OnReplaySettingEnabled();
+                } catch (Exception e) {
+                    DvLog.Error(e, "OnReplaySettingEnabled failed");
+                }
+            }
+        }
+
         // Sample player positions ~5x/s for the top-down replay (independent of the 2s janitor cadence).
         if ((DateTime.UtcNow - lastPositionSample).TotalMilliseconds >= 200) {
             lastPositionSample = DateTime.UtcNow;

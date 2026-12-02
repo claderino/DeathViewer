@@ -106,7 +106,7 @@ public unsafe class ArrRecorder : IDisposable {
             var settingOn = ReplaySettingOn();
             var status = module->status;
             var id = module->initZonePacket.contentFinderCondition;
-            DvLog.Debug($"zone-in packet: settingOn={settingOn} status=0x{status:X2} content={id}");
+            DvLog.Info($"zone-in packet: settingOn={settingOn} status=0x{status:X2} content={id}");
 
             // Never touch the game's recorder while its setting is off or the module
             // isn't ready (status bit 0, same guard ARealmRecorded uses) - driving it
@@ -116,7 +116,7 @@ public unsafe class ArrRecorder : IDisposable {
             // match the wrong code and corrupt the zone-in handler (0xc0000005).
             // With the in-game setting ON the game's own checks pass for duties.
             if (!settingOn || (status & 1) == 0) {
-                DvLog.Debug($"zone-in packet: skipping recorder (settingOn={settingOn}, status=0x{status:X2})");
+                DvLog.Info($"zone-in packet: skipping recorder (settingOn={settingOn}, status=0x{status:X2})");
                 return;
             }
 
@@ -124,7 +124,7 @@ public unsafe class ArrRecorder : IDisposable {
                 return;
             var cfc = Service.DataManager.GetExcelSheet<ContentFinderCondition>().GetRowOrDefault(id);
             if (cfc == null || !WhitelistedContentTypes.Contains(cfc.Value.ContentType.RowId)) {
-                DvLog.Debug($"zone-in packet: content {id} not whitelisted - no .dat");
+                DvLog.Info($"zone-in packet: content {id} not whitelisted - no .dat");
                 return;
             }
 

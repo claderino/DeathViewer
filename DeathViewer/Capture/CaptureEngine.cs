@@ -402,9 +402,16 @@ public sealed class CaptureEngine : IDisposable {
         // libx264 needs even dimensions - round down to even after scaling.
         vf += $"scale=trunc(iw*{scale}/2)*2:trunc(ih*{scale}/2)*2:flags=lanczos";
         var segPattern = Path.Combine(segDir, "seg%05d.mp4").Replace('\\', '/');
+        // -use_wallclock_as_timestamps: rawvideo pipe input has no timestamps, so without
+        // this ffmpeg assumes a constant -r rate. If WGC delivers frames slower than that
+        // (e.g. the bottom-most mirror window is throttled), the video would play back
+        // shorter than the real elapsed time ("ended too early"). Wall-clock PTS fixes it.
+        // -force_key_frames: guarantee a keyframe every SegmentSeconds so the segment muxer
+        // actually splits every SegmentSeconds (libx264's default keyint is much longer).
         var args = $"-hide_banner -loglevel error " +
-                   $"-f rawvideo -pix_fmt bgra -s {width}x{height} -r {Math.Clamp(cfg.Fps, 1, 240)} -i pipe:0 " +
+                   $"-f rawvideo -use_wallclock_as_timestamps 1 -pix_fmt bgra -s {width}x{height} -i pipe:0 " +
                    $"-vf \"{vf}\" -c:v libx264 -preset veryfast -crf {Math.Clamp(cfg.Crf, 0, 51)} -pix_fmt yuv420p -an " +
+                   $"-force_key_frames \"expr:gte(t,n_forced*{SegmentSeconds})\" " +
                    $"-f segment -segment_time {SegmentSeconds} -reset_timestamps 1 " +
                    $"-segment_format_options movflags=+frag_keyframe+empty_moov+default_base_moof \"{segPattern}\"";
         StartFfmpegProcess(args);
