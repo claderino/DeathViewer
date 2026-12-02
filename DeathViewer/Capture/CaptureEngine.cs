@@ -273,8 +273,14 @@ public sealed class CaptureEngine : IDisposable {
             var hr2 = CreateDirect3D11DeviceFromDXGIDevice((IntPtr)dxgi, out var ptr);
             if (hr2 < 0 || ptr == IntPtr.Zero)
                 throw new InvalidOperationException($"CreateDirect3D11DeviceFromDXGIDevice failed: 0x{hr2:X8}");
-            // IDirect3DDevice is an interface: a plain RCW cast works and avoids CsWinRT global state.
-            winrtDevice = (IDirect3DDevice)Marshal.GetObjectForIUnknown(ptr);
+            // Wrap via CsWinRT (after EnsureComWrappers seeded the global instance) so the
+            // object can be passed back into projected WinRT methods. A plain RCW cast
+            // produces a __ComObject that fails CCW creation when passed to WinRT APIs.
+            try {
+                winrtDevice = WinRT.MarshalInspectable<IDirect3DDevice>.FromAbi(ptr);
+            } catch {
+                winrtDevice = (IDirect3DDevice)Marshal.GetObjectForIUnknown(ptr);
+            }
             Marshal.Release(ptr);
         } finally {
             if (dxgi != null)

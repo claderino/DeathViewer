@@ -107,8 +107,13 @@ public sealed unsafe class MirrorWindow : IDisposable {
 
         try {
             var dev = Device.Instance();
-            var width = dev != null && dev->SwapChain != null ? (int)dev->SwapChain->Width : 1280;
-            var height = dev != null && dev->SwapChain != null ? (int)dev->SwapChain->Height : 720;
+            if (dev == null || dev->D3D11Forwarder == null || dev->SwapChain == null) {
+                DvLog.Warn("mirror: game D3D device not ready yet");
+                return;
+            }
+
+            var width = (int)dev->SwapChain->Width;
+            var height = (int)dev->SwapChain->Height;
 
             var window = CreateWindowExW(0, ClassNamePtr, TitlePtr, WS.WS_POPUP,
                 CW_USEDEFAULT, CW_USEDEFAULT, width, height, HWND.NULL, HMENU.NULL, hInstance, null);
@@ -118,9 +123,8 @@ public sealed unsafe class MirrorWindow : IDisposable {
             ShowWindow(window, startMinimized ? SW.SW_SHOWMINNOACTIVE : SW.SW_SHOWNOACTIVATE);
 
             try {
-                InitD3D(window, (ID3D11Device*)dev->D3D11Forwarder!);
-                if (dev != null && dev->D3D11Forwarder != null)
-                    bridge.Initialize((ID3D11Device*)dev->D3D11Forwarder);
+                InitD3D(window, (ID3D11Device*)dev->D3D11Forwarder);
+                bridge.Initialize((ID3D11Device*)dev->D3D11Forwarder);
                 ready = true;
                 DvLog.Info($"mirror window ready ({width}x{height}, minimized={startMinimized})");
                 MainLoop(window);
@@ -187,12 +191,18 @@ public sealed unsafe class MirrorWindow : IDisposable {
     }
 
     private void InitD3D(HWND window, ID3D11Device* gameDevice) {
+        if (gameDevice == null)
+            throw new InvalidOperationException("mirror: game device is null");
         // Mirror device must live on the game's adapter for shared textures to work.
         IDXGIDevice* dxgi = null;
         gameDevice->QueryInterface(__uuidof<IDXGIDevice>(), (void**)&dxgi);
+        if (dxgi == null)
+            throw new InvalidOperationException("mirror: QueryInterface(IDXGIDevice) failed");
         IDXGIAdapter* adapter = null;
         dxgi->GetAdapter(&adapter);
         dxgi->Release();
+        if (adapter == null)
+            throw new InvalidOperationException("mirror: GetAdapter failed");
 
         ID3D11Device* dev;
         ID3D11DeviceContext* ctx;
@@ -223,10 +233,17 @@ public sealed unsafe class MirrorWindow : IDisposable {
         IDXGIFactory2* factory = null;
         IDXGIDevice* devDxgi = null;
         device->QueryInterface(__uuidof<IDXGIDevice>(), (void**)&devDxgi);
-        devDxgi->GetAdapter(&adapter);
+        if (devDxgi != null) {
+            devDxgi->GetAdapter(&adapter);
+            devDxgi->Release();
+        }
+
+        if (adapter == null)
+            throw new InvalidOperationException("mirror: no adapter for swapchain factory");
         adapter->QueryInterface(__uuidof<IDXGIFactory2>(), (void**)&factory);
         adapter->Release();
-        devDxgi->Release();
+        if (factory == null)
+            throw new InvalidOperationException("mirror: QueryInterface(IDXGIFactory2) failed");
         IDXGISwapChain1* sc;
         hr = factory->CreateSwapChainForHwnd((IUnknown*)device, window, &desc, null, null, &sc);
         factory->Release();
