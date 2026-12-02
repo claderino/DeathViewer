@@ -132,16 +132,21 @@ public sealed class Plugin : IDalamudPlugin {
         } else {
             Config.RecordingEnabled = true;
             Config.Save();
-            _ = Engine.StartAsync();
-            DvLog.Info("recording started");
+            _ = StartRecordingAsync();
         }
 
         UpdateDtrEntry();
     }
 
+    private async Task StartRecordingAsync() {
+        var ok = await Engine.StartAsync();
+        DvLog.Info(ok ? "recording started" : $"recording FAILED to start: {Engine.LastError}");
+        UpdateDtrEntry();
+    }
+
     private void OnLogin() {
         if (Config.RecordingEnabled)
-            _ = Engine.StartAsync();
+            _ = StartRecordingAsync();
     }
 
     private void PublishMirrorFrame() => Mirror?.PublishGameFrame();
@@ -201,7 +206,7 @@ public sealed class Plugin : IDalamudPlugin {
             case "record on":
                 Config.RecordingEnabled = true;
                 Config.Save();
-                _ = Engine.StartAsync();
+                _ = StartRecordingAsync();
                 break;
             case "record off":
                 Config.RecordingEnabled = false;

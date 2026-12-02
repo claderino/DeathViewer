@@ -22,11 +22,7 @@ public unsafe class ArrRecorder : IDisposable {
     private readonly HashSet<string> copiedFiles = new(StringComparer.OrdinalIgnoreCase);
     private DateTime lastScan = DateTime.MinValue;
 
-    // Same patches ARealmRecorded applies to make the game's duty recorder start
-    // immediately and silently (no "commence record ready check" toast).
-    private AsmPatch? alwaysRecordPatch;
-    private AsmPatch? removeRecordReadyToastPatch;
-    private AsmPatch? removeReplayableContentCheckPatch;
+    // No ASM patches are applied - see OnZoneInPacketDetour for why.
 
     public ArrRecorder(Plugin plugin) {
         this.plugin = plugin;
@@ -83,8 +79,6 @@ public unsafe class ArrRecorder : IDisposable {
         }
     }
 
-    private bool patchesApplied;
-
     private static bool ReplaySettingOn() =>
         Service.GameConfig.TryGet(UiConfigOption.ContentsReplayEnable, out uint v) && v != 0;
 
@@ -97,20 +91,15 @@ public unsafe class ArrRecorder : IDisposable {
         ContentsReplayModule.onZoneInPacket.Original(module, objectId, packet);
 
         try {
-            // Never touch the game's recorder while its setting is off - the module is
-            // not initialized then and driving it crashes the game on zone-in.
-            if (module == null || !ReplaySettingOn())
+            // Never touch the game's recorder while its setting is off or the module
+            // isn't ready (status bit 0, same guard ARealmRecorded uses) - driving it
+            // then crashes the game on zone-in. NOTE: we deliberately do NOT apply
+            // ARealmRecorded's ASM patches here (alwaysRecord / record-ready toast /
+            // replayable-content check): on current builds those byte patterns can
+            // match the wrong code and corrupt the zone-in handler (0xc0000005).
+            // With the in-game setting ON the game's own checks pass for duties.
+            if (module == null || !ReplaySettingOn() || (module->status & 1) == 0)
                 return;
-
-            // Apply the gate-skipping patches lazily, only when we will actually record.
-            if (!patchesApplied) {
-                patchesApplied = true;
-                alwaysRecordPatch = Patches.TryPatch("24 06 3C 02 75 29", new byte?[] { 0xEB, 0x25 });
-                removeRecordReadyToastPatch = Patches.TryPatch("BA CB 07 00 00 48 8B CF E8",
-                    new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
-                removeReplayableContentCheckPatch = Patches.TryPatch("F6 40 ?? 02 74 04 B0 01 EB 02 32 C0 40 84 FF",
-                    new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
-            }
 
             var id = module->initZonePacket.contentFinderCondition;
             if (id == 0)
@@ -162,9 +151,6 @@ public unsafe class ArrRecorder : IDisposable {
     public void Dispose() {
         try {
             zoneInHook?.Dispose();
-            alwaysRecordPatch?.Dispose();
-            removeRecordReadyToastPatch?.Dispose();
-            removeReplayableContentCheckPatch?.Dispose();
         } catch {
             // ignored
         }

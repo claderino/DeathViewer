@@ -307,10 +307,12 @@ public sealed class CaptureEngine : IDisposable {
         cropY = 0;
 
         // Default: record our own MoK-style clean mirror window (no Dalamud overlays).
+        bool mirrorMode = false;
         if (cfg.CaptureSource == CaptureSourceMode.MirrorWindow) {
             plugin.Mirror ??= new MirrorWindow(cfg.MirrorStartMinimized);
             if (plugin.Mirror.Start() && plugin.Mirror.Hwnd != 0) {
                 hwnd = plugin.Mirror.Hwnd;
+                mirrorMode = true;
                 DvLog.Info("capturing mirror window (clean, no overlays)");
             } else {
                 DvLog.Warn("mirror window unavailable - falling back to the game window (overlays will be visible)");
@@ -321,14 +323,36 @@ public sealed class CaptureEngine : IDisposable {
         var iid = IidGraphicsCaptureItem;
 
         if (cfg.CaptureSource != CaptureSourceMode.Display) {
-            var hr = interop.CreateForWindow(hwnd, ref iid, out var ptr);
-            if (hr >= 0 && ptr != IntPtr.Zero) {
-                item = WinRT.MarshalInspectable<GraphicsCaptureItem>.FromAbi(ptr);
-                Marshal.Release(ptr);
-                return Task.CompletedTask;
-            }
+            // WGC can reject a fully off-screen window (ArgumentException / error HRESULT) -
+            // retry once with the mirror brought on-screen behind everything.
+            for (var attempt = 0; attempt < 2; attempt++) {
+                if (attempt == 1 && mirrorMode) {
+                    DvLog.Warn("CreateForWindow rejected the off-screen mirror - bringing it on-screen (bottom-most) and retrying");
+                    plugin.Mirror!.BringOnScreen();
+                }
 
-            DvLog.Warn($"DeathViewer: CreateForWindow failed (0x{(uint)hr:X8}), falling back to monitor capture");
+                nint ptr = IntPtr.Zero;
+                long hr;
+                try {
+                    hr = interop.CreateForWindow(hwnd, ref iid, out ptr);
+                } catch (Exception e) {
+                    DvLog.Warn($"CreateForWindow threw: {e.Message}");
+                    hr = -1;
+                    ptr = IntPtr.Zero;
+                }
+
+                if (hr >= 0 && ptr != IntPtr.Zero) {
+                    item = WinRT.MarshalInspectable<GraphicsCaptureItem>.FromAbi(ptr);
+                    Marshal.Release(ptr);
+                    return Task.CompletedTask;
+                }
+
+                if (attempt == 0 && mirrorMode)
+                    continue;
+
+                DvLog.Warn($"DeathViewer: CreateForWindow failed (0x{(uint)hr:X8}), falling back to monitor capture");
+                break;
+            }
         }
 
         // Fallback / display mode: capture the monitor containing the game window, crop to the window rect.

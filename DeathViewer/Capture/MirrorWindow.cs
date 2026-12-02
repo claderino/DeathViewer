@@ -46,6 +46,17 @@ public sealed unsafe class MirrorWindow : IDisposable {
     public bool Closed => closed;
     public nint Hwnd => hwnd;
 
+    private const uint SWP_NOOWNERZORDER = 0x200;
+
+    /// <summary>Moves the mirror window back on-screen, behind all other windows (HWND_BOTTOM).</summary>
+    public void BringOnScreen() {
+        var h = hwnd;
+        if (h == 0)
+            return;
+        // WGC refuses to capture some fully off-screen windows - park it at (0,0) bottom-most instead.
+        SetWindowPos(h, (IntPtr)1 /* HWND_BOTTOM */, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+
     public bool Start() {
         if (thread != null)
             return ready;
