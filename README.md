@@ -10,11 +10,15 @@ reported, DeathViewer prints clickable chat links next to it:
 
 ## Features
 
-- **Rolling video buffer**: the game window (or any window you pick, e.g. a
-  [Mask of Kefka](https://github.com/doomzao/mask-of-kefka) mirror window) is captured
-  continuously via the Windows Graphics Capture API and piped into ffmpeg. Only the last
-  `BufferSeconds` (default **30**, configurable) are kept; on death they are assembled
-  into an mp4 in your configured output folder (default `Videos\DeathViewer`).
+- **Rolling video buffer, cut at the death (DeathRecap-style)**: the game window (or any
+  window you pick, e.g. a [Mask of Kefka](https://github.com/doomzao/mask-of-kefka) mirror
+  window) is captured continuously via the Windows Graphics Capture API and piped into
+  ffmpeg as fragmented-mp4 segments. Only the last `BufferSeconds` (default **30**,
+  configurable) are kept in the rolling buffer; when someone dies, the last N seconds —
+  ending right at the death — are assembled into their own mp4
+  (`Death_<player>_<timestamp>.mp4`) in your configured output folder
+  (default `Videos\DeathViewer`). The live buffer keeps rolling afterwards, so multiple
+  deaths in one pull each get their own video.
 - **Chat links**: uses Dalamud's clickable chat-link payloads, same mechanism DeathRecap
   uses for its "[ Show Death Recap ]" link. Death detection hooks the same game packets
   DeathRecap hooks, so the links appear exactly when DeathRecap reports a death.

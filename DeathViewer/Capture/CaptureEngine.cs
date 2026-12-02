@@ -314,7 +314,8 @@ public sealed class CaptureEngine : IDisposable {
         var args = $"-hide_banner -loglevel error " +
                    $"-f rawvideo -pix_fmt bgra -s {width}x{height} -r {Math.Clamp(cfg.Fps, 1, 240)} -i pipe:0 " +
                    $"-vf \"{vf}\" -c:v libx264 -preset veryfast -crf {Math.Clamp(cfg.Crf, 0, 51)} -pix_fmt yuv420p -an " +
-                   $"-f segment -segment_time {SegmentSeconds} -reset_timestamps 1 \"{segPattern}\"";
+                   $"-f segment -segment_time {SegmentSeconds} -reset_timestamps 1 " +
+                   $"-segment_format_options movflags=+frag_keyframe+empty_moov+default_base_moof \"{segPattern}\"";
         StartFfmpegProcess(args);
     }
 
@@ -422,10 +423,11 @@ public sealed class CaptureEngine : IDisposable {
             string[] files;
             lock (sync)
                 files = Directory.GetFiles(segDir, "seg*.mp4").OrderBy(f => f, StringComparer.Ordinal).ToArray();
-            // The newest segment is still open in ffmpeg (no moov atom yet) - exclude it.
-            if (files.Length <= 1)
+            // Segments are fragmented mp4 (empty_moov), so even the segment currently
+            // open in ffmpeg is readable - the video can end right at the death.
+            if (files.Length == 0)
                 return null;
-            var keep = files.Take(files.Length - 1).Skip(Math.Max(0, files.Length - 1 - keepCount)).ToArray();
+            var keep = files.Skip(Math.Max(0, files.Length - keepCount)).ToArray();
 
             var name = $"Death_{Sanitize(playerName)}_{deathTime:yyyyMMdd-HHmmss}.mp4";
             var outPath = Path.Combine(cfg.OutputDirectory, name);
