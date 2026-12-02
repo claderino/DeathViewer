@@ -162,6 +162,9 @@ public unsafe class ArrRecorder : IDisposable {
                 return;
             if (!whitelisted)
                 return;
+            if (territory == attemptedKickTerritory)
+                return; // already tried for this zone - don't spam every 5s
+            attemptedKickTerritory = territory;
             DvLog.Info($"already inside whitelisted content {id} - starting .dat recording now");
             StartRecording(module, id);
         } catch (Exception e) {
@@ -170,15 +173,22 @@ public unsafe class ArrRecorder : IDisposable {
     }
 
     private uint lastKickLogTerritory;
+    private uint attemptedKickTerritory;
 
     private unsafe void StartRecording(ContentsReplayModule* module, uint contentId) {
-        // Force the game's duty recorder on for this instance (same as ARealmRecorded).
+        // The game shows "Duty record conditions met. Commence the record ready check"
+        // and BeginRecording() is a no-op until the ready check ran. ARealmRecorded skips
+        // this with an ASM patch; instead of patching code we just set the status bits the
+        // ready check would set (bit 4 = record ready checked, bit 2 = can record) - a
+        // data-only write, far safer than patching game code.
+        var before = module->status;
+        module->status |= 0x12;
         ContentsReplayModule.initializeRecording.Original(module);
         module->BeginRecording();
         var header = module->replayHeader;
         header.localCID = 0; // don't bind the replay to our character
         module->replayHeader = header;
-        DvLog.Info($"packet replay: recording started for content {contentId} (IsRecording={module->IsRecording})");
+        DvLog.Info($"packet replay: recording started for content {contentId} (status 0x{before:X2} -> 0x{module->status:X2}, IsRecording={module->IsRecording})");
     }
 
     /// <summary>Copies any new .dat files from the game replay folder into the output directory.</summary>

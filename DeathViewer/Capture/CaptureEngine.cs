@@ -552,7 +552,9 @@ public sealed class CaptureEngine : IDisposable {
         try {
             var cfg = plugin.Config;
             Directory.CreateDirectory(cfg.OutputDirectory);
-            var keepCount = (int)Math.Ceiling(Math.Max(1, cfg.BufferSeconds) / (double)SegmentSeconds) + 1;
+            // Keep enough segments to cover the full buffer PLUS the post-death tail,
+            // otherwise a large PostDeathSeconds would be trimmed off the end.
+            var keepCount = (int)Math.Ceiling((Math.Max(1, cfg.BufferSeconds) + Math.Clamp(cfg.PostDeathSeconds, 0, 30)) / (double)SegmentSeconds) + 1;
             string[] files;
             lock (sync)
                 files = Directory.GetFiles(segDir, "seg*.mp4").OrderBy(f => f, StringComparer.Ordinal).ToArray();
@@ -621,7 +623,9 @@ public sealed class CaptureEngine : IDisposable {
             if (segDir.Length == 0 || !Directory.Exists(segDir))
                 return;
             var cfg = plugin.Config;
-            var keepCount = (int)Math.Ceiling(Math.Max(1, cfg.BufferSeconds) / (double)SegmentSeconds) + 1;
+            // Keep enough segments to cover the full buffer PLUS the post-death tail,
+            // otherwise a large PostDeathSeconds would be trimmed off the end.
+            var keepCount = (int)Math.Ceiling((Math.Max(1, cfg.BufferSeconds) + Math.Clamp(cfg.PostDeathSeconds, 0, 30)) / (double)SegmentSeconds) + 1;
             string[] files;
             lock (sync)
                 files = Directory.GetFiles(segDir, "seg*.mp4").OrderBy(f => f, StringComparer.Ordinal).ToArray();
