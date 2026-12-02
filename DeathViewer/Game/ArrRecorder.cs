@@ -60,31 +60,45 @@ public unsafe class ArrRecorder : IDisposable {
                 return;
             }
 
-            // Skip the game's record-ready gate/toast so BeginRecording works immediately.
-            alwaysRecordPatch = Patches.TryPatch("24 06 3C 02 75 29", new byte?[] { 0xEB, 0x25 });
-            removeRecordReadyToastPatch = Patches.TryPatch("BA CB 07 00 00 48 8B CF E8",
-                new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
-            removeReplayableContentCheckPatch = Patches.TryPatch("F6 40 ?? 02 74 04 B0 01 EB 02 32 C0 40 84 FF",
-                new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
-
-            if (Service.GameConfig.TryGet(UiConfigOption.ContentsReplayEnable, out uint replayEnabled) && replayEnabled == 0)
-                DvLog.Warn("In-game 'Contents Replay' recording setting (UiConfig ContentsReplayEnable) is OFF - .dat recording will not start. Enable it in the config window or System Configuration.");
-
             ContentsReplayModule.onZoneInPacket.CreateHook(OnZoneInPacketDetour);
             zoneInHook = ContentsReplayModule.onZoneInPacket.Hook;
             zoneInHook?.Enable();
-            DvLog.Info("packet replay (.dat) recording enabled.");
+            DvLog.Info("packet replay (.dat) recording hook installed (activates only when the in-game Contents Replay setting is ON).");
+            WarnIfReplaySettingOff();
         } catch (Exception e) {
             DvLog.Error(e, "failed to initialize packet replay recording");
         }
+    }
+
+    private bool patchesApplied;
+
+    private static bool ReplaySettingOn() =>
+        Service.GameConfig.TryGet(UiConfigOption.ContentsReplayEnable, out uint v) && v != 0;
+
+    private static void WarnIfReplaySettingOff() {
+        if (!ReplaySettingOn())
+            DvLog.Warn("In-game 'Contents Replay' recording setting (UiConfig ContentsReplayEnable) is OFF - .dat recording stays inactive (the game crashes if forced while off). Enable it in the config window or System Configuration.");
     }
 
     private void OnZoneInPacketDetour(ContentsReplayModule* module, uint objectId, nint packet) {
         ContentsReplayModule.onZoneInPacket.Original(module, objectId, packet);
 
         try {
-            if (module == null)
+            // Never touch the game's recorder while its setting is off - the module is
+            // not initialized then and driving it crashes the game on zone-in.
+            if (module == null || !ReplaySettingOn())
                 return;
+
+            // Apply the gate-skipping patches lazily, only when we will actually record.
+            if (!patchesApplied) {
+                patchesApplied = true;
+                alwaysRecordPatch = Patches.TryPatch("24 06 3C 02 75 29", new byte?[] { 0xEB, 0x25 });
+                removeRecordReadyToastPatch = Patches.TryPatch("BA CB 07 00 00 48 8B CF E8",
+                    new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
+                removeReplayableContentCheckPatch = Patches.TryPatch("F6 40 ?? 02 74 04 B0 01 EB 02 32 C0 40 84 FF",
+                    new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
+            }
+
             var id = module->initZonePacket.contentFinderCondition;
             if (id == 0)
                 return;

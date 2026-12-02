@@ -374,7 +374,8 @@ public sealed class CaptureEngine : IDisposable {
         var vf = string.Empty;
         if (cropX != 0 || cropY != 0)
             vf = $"crop={Math.Max(1, width - cropX)}:{Math.Max(1, height - cropY)}:{cropX}:{cropY},";
-        vf += $"scale=iw*{scale}:ih*{scale}:flags=lanczos";
+        // libx264 needs even dimensions - round down to even after scaling.
+        vf += $"scale=trunc(iw*{scale}/2)*2:trunc(ih*{scale}/2)*2:flags=lanczos";
         var segPattern = Path.Combine(segDir, "seg%05d.mp4").Replace('\\', '/');
         var args = $"-hide_banner -loglevel error " +
                    $"-f rawvideo -pix_fmt bgra -s {width}x{height} -r {Math.Clamp(cfg.Fps, 1, 240)} -i pipe:0 " +

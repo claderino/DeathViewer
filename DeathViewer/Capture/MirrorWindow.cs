@@ -240,10 +240,11 @@ public sealed unsafe class MirrorWindow : IDisposable {
 
         if (adapter == null)
             throw new InvalidOperationException("mirror: no adapter for swapchain factory");
-        adapter->QueryInterface(__uuidof<IDXGIFactory2>(), (void**)&factory);
+        // Adapters don't implement IDXGIFactory2 - get it from the adapter's parent.
+        var hrFactory = adapter->GetParent(__uuidof<IDXGIFactory2>(), (void**)&factory);
         adapter->Release();
-        if (factory == null)
-            throw new InvalidOperationException("mirror: QueryInterface(IDXGIFactory2) failed");
+        if (FAILED(hrFactory) || factory == null)
+            throw new InvalidOperationException($"mirror: GetParent(IDXGIFactory2) failed 0x{(uint)hrFactory:X8}");
         IDXGISwapChain1* sc;
         hr = factory->CreateSwapChainForHwnd((IUnknown*)device, window, &desc, null, null, &sc);
         factory->Release();
