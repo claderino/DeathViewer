@@ -148,9 +148,9 @@ public unsafe class ReplayPlayer : IDisposable {
 
             var gameDir = Path.GetDirectoryName(exe)!;
             // ffxiv_dx11.exe refuses direct launches ("launch using the ffxivboot.exe file") -
-            // prefer boot\ffxivboot.exe (the normal entry point, opens login), otherwise reuse
-            // the current process's own command line (carries the session ticket).
-            var bootExe = Path.Combine(gameDir, "boot", "ffxivboot.exe");
+            // prefer <root>\boot\ffxivboot.exe (boot/ is a SIBLING of game/, not inside it),
+            // otherwise reuse the current process's own command line (session ticket).
+            var bootExe = Path.GetFullPath(Path.Combine(gameDir, "..", "boot", "ffxivboot.exe"));
             if (File.Exists(bootExe)) {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(bootExe) {
                     UseShellExecute = true,
@@ -188,22 +188,10 @@ public unsafe class ReplayPlayer : IDisposable {
                 return 0;
             }
 
-            uint addonId = 0;
-            foreach (var row in Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>()) {
-                if (row.Text.ExtractText() == "ContentsReplaySetting") {
-                    addonId = row.RowId;
-                    break;
-                }
-            }
-
-            if (addonId == 0) {
-                DvLog.Warn("playback: ContentsReplaySetting not found in the Addon sheet");
-                return 0;
-            }
-
-            module->OpenAddon(addonId, 0, null, null, 0, 0, 0);
+            // Open by internal addon name (the Addon sheet's Text is not the internal name).
+            module->OpenAddonByAgent("ContentsReplaySetting", null, 0, null, null, 0, 0);
             var agent = Service.GameGui.FindAgentInterface("ContentsReplaySetting").Address;
-            DvLog.Info($"playback: force-opened the replay menu (addonId={addonId}) -> agent=0x{agent:X}");
+            DvLog.Info($"playback: force-opened the replay menu by name -> agent=0x{agent:X}");
 
             // hide the menu again - the agent stays registered
             var addon = Service.GameGui.GetAddonByName("ContentsReplaySetting");
