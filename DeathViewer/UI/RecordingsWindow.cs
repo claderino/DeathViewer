@@ -91,11 +91,44 @@ public class RecordingsWindow : Window {
         }
 
         ImGui.Separator();
+        DrawDatSection(dir);
+
+        ImGui.Separator();
         ImGui.TextWrapped("Share a death video with your party by sending them the mp4. " +
-                            "For another player's point of view, use ARealmRecorded: they record their own view, " +
-                            "share the .dat file, and drop it into the ARR replay folder below.");
+                            "The .dat packet replays can be played back in ARealmRecorded — use the party camera panel " +
+                            "(DeathViewer party window) during playback to focus any party member.");
         ImGui.TextDisabled($"ARR replay folder: {ArrReplayFolder ?? "(ARealmRecorded not detected)"}");
         if (ImGui.Button("Open ARR replay folder"))
             OpenArrFolder();
+    }
+
+    private static void DrawDatSection(string dir) {
+        ImGui.Text("Packet replays (.dat):");
+        string[] dats;
+        try {
+            dats = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.dat").OrderByDescending(File.GetLastWriteTime).ToArray() : [];
+        } catch {
+            dats = [];
+        }
+
+        if (dats.Length == 0) {
+            ImGui.TextDisabled("None yet - they appear here after a duty ends.");
+            return;
+        }
+
+        foreach (var f in dats.Take(20)) {
+            ImGui.Text(Path.GetFileName(f));
+            ImGui.SameLine();
+            if (ImGui.Button($"Copy to ARR##{f}")) {
+                var target = ArrReplayFolder;
+                if (target == null) {
+                    Service.ChatGui.PrintError("[DeathViewer] ARealmRecorded replay folder unknown.");
+                } else {
+                    Directory.CreateDirectory(target);
+                    File.Copy(f, Path.Combine(target, Path.GetFileName(f)), overwrite: true);
+                    Service.ChatGui.Print($"[DeathViewer] Copied to ARR replay folder. Open ARealmRecorded and load it, then use /dv party to focus players.");
+                }
+            }
+        }
     }
 }

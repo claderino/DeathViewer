@@ -17,11 +17,13 @@ public sealed class Plugin : IDalamudPlugin {
     internal CombatEventCapture CombatCapture { get; }
     internal CaptureEngine Engine { get; }
     internal DeathNotifier Notifier { get; }
+    internal ArrRecorder ArrRecorder { get; }
 
     internal ConfigWindow ConfigWindow { get; }
     internal ReplayWindow ReplayWindow { get; }
     internal RecordingsWindow RecordingsWindow { get; }
     internal ToggleBar ToggleBar { get; }
+    internal PartyPanel PartyPanel { get; }
 
     private IDtrBarEntry? dtrEntry;
     private bool lastDtrRecordingState;
@@ -40,14 +42,19 @@ public sealed class Plugin : IDalamudPlugin {
         CombatCapture.DeathDetected += Notifier.OnDeath;
 
         Engine = new CaptureEngine(this);
+        ArrRecorder = new ArrRecorder(this);
+        if (Config.RecordPacketReplay)
+            ArrRecorder.Initialize();
 
         ConfigWindow = new ConfigWindow(this);
         ReplayWindow = new ReplayWindow(this);
         RecordingsWindow = new RecordingsWindow(this);
         ToggleBar = new ToggleBar(this);
+        PartyPanel = new PartyPanel(this);
         windowSystem.AddWindow(ConfigWindow);
         windowSystem.AddWindow(ReplayWindow);
         windowSystem.AddWindow(RecordingsWindow);
+        windowSystem.AddWindow(PartyPanel);
 
         Service.CommandManager.AddHandler("/deathviewer", new CommandInfo(OnCommand) {
             HelpMessage = "Open DeathViewer settings. Subcommands: replay (last death), recordings, record on|off",
@@ -124,6 +131,7 @@ public sealed class Plugin : IDalamudPlugin {
             return;
         lastJanitorRun = DateTime.UtcNow;
         Engine.Janitor();
+        ArrRecorder.ScanForNewReplays();
         CombatCapture.Cleanup(TimeSpan.FromSeconds(Math.Max(30, Config.BufferSeconds) + 10));
         UpdateDtrEntry();
     }
@@ -139,6 +147,9 @@ public sealed class Plugin : IDalamudPlugin {
                 break;
             case "recordings":
                 RecordingsWindow.Toggle();
+                break;
+            case "party":
+                PartyPanel.Toggle();
                 break;
             case "record on":
                 Config.RecordingEnabled = true;
@@ -175,5 +186,6 @@ public sealed class Plugin : IDalamudPlugin {
         CombatCapture.Dispose();
         Notifier.Dispose();
         Engine.Dispose();
+        ArrRecorder.Dispose();
     }
 }

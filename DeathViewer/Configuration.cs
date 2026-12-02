@@ -45,5 +45,9 @@ public class Configuration : IPluginConfiguration {
     public bool ShowToggleBar { get; set; } = true;
     public bool ShowDtrToggle { get; set; } = true;
 
+    // --- Packet replay (.dat, ARealmRecorded-style) ---
+    public bool RecordPacketReplay { get; set; } = true;
+    public bool SkipPacketReplayIfArrLoaded { get; set; } = true;
+
     public void Save() => Service.PluginInterface.SavePluginConfig(this);
 }

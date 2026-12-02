@@ -146,6 +146,27 @@ public class ConfigWindow : Window {
             ImGui.SameLine();
             if (ImGui.Button("Open recordings window"))
                 plugin.RecordingsWindow.Toggle();
+            ImGui.SameLine();
+            if (ImGui.Button("Party camera panel"))
+                plugin.PartyPanel.Toggle();
+        }
+
+        if (ImGui.CollapsingHeader("Packet replay (.dat, ARealmRecorded-style)")) {
+            var rec = cfg.RecordPacketReplay;
+            if (ImGui.Checkbox("Record a packet replay (.dat) alongside the video", ref rec)) {
+                cfg.RecordPacketReplay = rec;
+                cfg.Save();
+            }
+
+            var skipArr = cfg.SkipPacketReplayIfArrLoaded;
+            if (ImGui.Checkbox("Let ARealmRecorded drive the recording when it is loaded", ref skipArr)) {
+                cfg.SkipPacketReplayIfArrLoaded = skipArr;
+                cfg.Save();
+            }
+
+            ImGui.TextWrapped("The .dat uses the game's own duty-replay recorder (same as ARealmRecorded). " +
+                                "Files are copied from the game's replay folder into the output folder. " +
+                                "Play them back in ARealmRecorded, then use the party camera panel to swing the view to any party member.");
         }
 
         if (ImGui.CollapsingHeader("ARealmRecorded (other players' perspectives)")) {

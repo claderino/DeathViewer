@@ -20,11 +20,18 @@ reported, DeathViewer prints clickable chat links next to it:
   DeathRecap hooks, so the links appear exactly when DeathRecap reports a death.
 - **fflogs-style replay**: a damage-over-time chart plus a table of damage/heals/DoTs/HoTs
   with icons, crits and direct hits, in the style of [Better Deaths](https://github.com/Nainaiowo/better-deaths).
-- **ARealmRecorded integration**: recordings from *another player's* perspective require
-  that player's own [ARealmRecorded](https://github.com/UnknownX7/ARealmRecorded) `.dat`
-  file (ARR records each client's own view and has no IPC/sharing). Drop a shared `.dat`
-  into the ARR replay folder (`<My Games>\FINAL FANTASY XIV - A Realm Reborn\replay`) —
-  the config window has a button that opens it. You can also share DeathViewer mp4s directly.
+- **ARR-style packet replay (.dat)**: DeathViewer also drives the game's own duty-replay
+  recorder (via the vendored Hypostasis structs, same mechanism
+  [ARealmRecorded](https://github.com/UnknownX7/ARealmRecorded) uses) and copies the
+  resulting `.dat` files into the output folder. If ARealmRecorded is loaded, it drives
+  the recording instead and DeathViewer just collects the files. Play the `.dat` back in
+  ARealmRecorded.
+- **Party camera panel** (`/dv party`): clickable party list — click a player (or 🎥) to
+  swing the camera to them via idle cam, or GPose to click any character in the viewport.
+  Works live and during ARR playback of a DeathViewer-recorded `.dat` (every party member
+  is in the packet log, so no need for their .dat to view your own recording from their
+  position). To see a fight from a perspective your client never saw, that player still
+  needs to share their own `.dat`/mp4.
 
 ## Install / auto-updates
 
