@@ -10,7 +10,7 @@ public static class FfmpegLocator {
     /// <summary>Returns a usable ffmpeg executable path, or null.</summary>
     public static string? Find(string configured) {
         if (!string.IsNullOrWhiteSpace(configured)) {
-            if (File.Exists(configured))
+            if (File.Exists(configured) || IsUsable(configured))
                 return configured;
             DvLog.Warn($"DeathViewer: configured ffmpeg path does not exist: {configured}");
         }

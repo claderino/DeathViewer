@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
@@ -223,7 +224,41 @@ public sealed class CaptureEngine : IDisposable {
         }
     }
 
+    private static bool comWrappersReady;
+
+    /// <summary>
+    /// MarshalInspectable.FromAbi goes through the global ComWrappersSupport.ComWrappers
+    /// getter, which throws "Attempt to update previously set global instance" when tracker
+    /// support was already registered without the field being set (host-dependent ordering).
+    /// Force-initialize the backing field via reflection so the getter returns a cached instance.
+    /// </summary>
+    private static void EnsureComWrappers() {
+        if (comWrappersReady)
+            return;
+        var t = typeof(WinRT.ComWrappersSupport);
+        try {
+            var prop = t.GetProperty("ComWrappers", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            _ = prop?.GetValue(null);
+        } catch {
+            // getter threw - set the private backing field directly
+        }
+
+        try {
+            var field = t.GetField("_comWrappers", BindingFlags.NonPublic | BindingFlags.Static);
+            if (field != null && field.GetValue(null) == null) {
+                var dcw = t.Assembly.GetType("WinRT.DefaultComWrappers");
+                if (dcw != null)
+                    field.SetValue(null, Activator.CreateInstance(dcw, nonPublic: true));
+            }
+        } catch (Exception e) {
+            DvLog.Warn($"EnsureComWrappers failed: {e.Message}");
+        }
+
+        comWrappersReady = true;
+    }
+
     private unsafe void CreateDevice() {
+        EnsureComWrappers();
         // Reuse the game's own D3D11 device as the source for the WinRT capture device.
         var gameDev = Device.Instance();
         if (gameDev == null || gameDev->D3D11Forwarder == null)
@@ -238,7 +273,8 @@ public sealed class CaptureEngine : IDisposable {
             var hr2 = CreateDirect3D11DeviceFromDXGIDevice((IntPtr)dxgi, out var ptr);
             if (hr2 < 0 || ptr == IntPtr.Zero)
                 throw new InvalidOperationException($"CreateDirect3D11DeviceFromDXGIDevice failed: 0x{hr2:X8}");
-            winrtDevice = WinRT.MarshalInspectable<IDirect3DDevice>.FromAbi(ptr);
+            // IDirect3DDevice is an interface: a plain RCW cast works and avoids CsWinRT global state.
+            winrtDevice = (IDirect3DDevice)Marshal.GetObjectForIUnknown(ptr);
             Marshal.Release(ptr);
         } finally {
             if (dxgi != null)
@@ -247,6 +283,7 @@ public sealed class CaptureEngine : IDisposable {
     }
 
     private Task CreateCaptureItemAsync() {
+        EnsureComWrappers();
         var cfg = plugin.Config;
         var hwnd = Process.GetCurrentProcess().MainWindowHandle;
         cropX = 0;
