@@ -16,6 +16,8 @@ public class DatViewerWindow : Window {
     private float scrubMs;
     private bool playing;
     private float speed = 1f;
+    private bool view3D;
+    private float yaw = 0.6f, pitch = 0.9f, dist = 60f;
 
     public DatViewerWindow(Plugin plugin) : base("DeathViewer .dat replay###deathviewerDatViewer") {
         this.plugin = plugin;
@@ -47,6 +49,20 @@ public class DatViewerWindow : Window {
         if (ImGui.Button(playing ? "⏸ Pause" : "▶ Play"))
             playing = !playing;
         ImGui.SameLine();
+        if (ImGui.Button(view3D ? "3D: on" : "3D: off"))
+            view3D = !view3D;
+        if (view3D) {
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(90);
+            ImGui.DragFloat("Yaw", ref yaw, 0.02f, -6.3f, 6.3f, "%.2f");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(90);
+            ImGui.DragFloat("Pitch", ref pitch, 0.02f, 0.05f, 1.5f, "%.2f");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(90);
+            ImGui.DragFloat("Dist", ref dist, 0.5f, 10f, 400f, "%.0f");
+        }
+        ImGui.SameLine();
         ImGui.SetNextItemWidth(120);
         ImGui.DragFloat("Speed", ref speed, 0.1f, 0.1f, 8f, "%.1fx");
         ImGui.SameLine();
@@ -63,8 +79,121 @@ public class DatViewerWindow : Window {
             }
         }
 
-        DrawCanvas();
+        if (view3D)
+            DrawCanvas3D();
+        else
+            DrawCanvas();
     }
+
+    // Simple software 3D projection: orbit camera looking at the fight's center,
+    // ground plane grid, actors as poles with a head marker + name label.
+    private void DrawCanvas3D() {
+        var actors = replay!.Actors.Where(a => a.SpawnMs <= scrubMs).ToList();
+        var all = replay.Actors;
+        if (all.Count == 0) {
+            ImGui.TextDisabled("No actors found in this replay.");
+            return;
+        }
+
+        var cx = (all.Min(a => a.X) + all.Max(a => a.X)) / 2f;
+        var cz = (all.Min(a => a.Z) + all.Max(a => a.Z)) / 2f;
+        var cy = (all.Min(a => a.Y) + all.Max(a => a.Y)) / 2f;
+        var span = Math.Max(Math.Max(all.Max(a => a.X) - all.Min(a => a.X), all.Max(a => a.Z) - all.Min(a => a.Z)), 20f);
+
+        var avail = ImGui.GetContentRegionAvail();
+        var size = new Vector2(Math.Max(100, avail.X), Math.Min(560, Math.Max(260, avail.Y - 8)));
+        var origin = ImGui.GetCursorScreenPos();
+        ImGui.InvisibleButton("##datcanvas3d", size);
+        var draw = ImGui.GetWindowDrawList();
+        var tl = origin;
+        var br = origin + size;
+        draw.AddRectFilled(tl, br, ImGui.GetColorU32(new Vector4(0.06f, 0.07f, 0.10f, 1f)));
+        draw.AddRect(tl, br, ImGui.GetColorU32(new Vector4(0.4f, 0.4f, 0.45f, 1f)));
+
+        var aspect = size.X / size.Y;
+        var fov = 60f * MathF.PI / 180f;
+        var tanF = MathF.Tan(fov / 2f);
+        // camera position on a sphere around the center
+        var camX = cx + dist * MathF.Cos(pitch) * MathF.Sin(yaw);
+        var camY = cy + dist * MathF.Sin(pitch);
+        var camZ = cz + dist * MathF.Cos(pitch) * MathF.Cos(yaw);
+        // forward = normalize(center - cam)
+        var f = Norm(cx - camX, cy - camY, cz - camZ);
+        var up = Norm(0f, 1f, 0f);
+        var r = Norm(Cross(f, up));
+        var u = Cross(r, f);
+
+        Vector2? Project(float wx, float wy, float wz) {
+            var dx = wx - camX; var dy = wy - camY; var dz = wz - camZ;
+            var z = dx * f.X + dy * f.Y + dz * f.Z;
+            if (z < 0.5f)
+                return null;
+            var x = dx * r.X + dy * r.Y + dz * r.Z;
+            var y = dx * u.X + dy * u.Y + dz * u.Z;
+            var sx = tl.X + size.X / 2f + (x / (z * tanF * aspect)) * size.X / 2f;
+            var sy = tl.Y + size.Y / 2f - (y / (z * tanF)) * size.Y / 2f;
+            return new Vector2(sx, sy);
+        }
+
+        // ground grid
+        var grid = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.07f));
+        var half = span * 0.7f;
+        for (var g = -half; g <= half; g += 10f) {
+            var a1 = Project(cx + g, cy - 10f, cz - half);
+            var a2 = Project(cx + g, cy - 10f, cz + half);
+            if (a1 is { } p1 && a2 is { } p2)
+                draw.AddLine(p1, p2, grid);
+            var b1 = Project(cx - half, cy - 10f, cz + g);
+            var b2 = Project(cx + half, cy - 10f, cz + g);
+            if (b1 is { } p3 && b2 is { } p4)
+                draw.AddLine(p3, p4, grid);
+        }
+
+        // death markers
+        foreach (var (ms, oid) in replay.Deaths) {
+            if (ms > scrubMs)
+                continue;
+            var a = all.FirstOrDefault(x => x.EntityId == oid);
+            if (a == null)
+                continue;
+            var p = Project(a.X, a.Y, a.Z);
+            if (p is not { } pp)
+                continue;
+            draw.AddLine(pp + new Vector2(-7, -7), pp + new Vector2(7, 7), ImGui.GetColorU32(new Vector4(1f, 0.15f, 0.15f, 1f)), 2.5f);
+            draw.AddLine(pp + new Vector2(-7, 7), pp + new Vector2(7, -7), ImGui.GetColorU32(new Vector4(1f, 0.15f, 0.15f, 1f)), 2.5f);
+        }
+
+        // actors: pole from ground to actor height + head dot + name
+        foreach (var a in actors) {
+            var baseP = Project(a.X, cy - 10f, a.Z);
+            var headP = Project(a.X, a.Y + 2f, a.Z);
+            if (headP is not { } hp)
+                continue;
+            var dead = a.DeathMs is { } dm && dm <= scrubMs;
+            var color = dead
+                ? new Vector4(0.95f, 0.2f, 0.2f, 1f)
+                : a.IsPlayer
+                    ? new Vector4(0.35f, 0.6f, 0.95f, 1f)
+                    : new Vector4(0.95f, 0.55f, 0.15f, 1f);
+            if (baseP is { } bp)
+                draw.AddLine(bp, hp, ImGui.GetColorU32(new Vector4(color.X, color.Y, color.Z, 0.5f)), 2f);
+            draw.AddCircleFilled(hp, a.IsPlayer ? 6f : 7f, ImGui.GetColorU32(color));
+            draw.AddCircle(hp, a.IsPlayer ? 6f : 7f, ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
+            var ls = ImGui.CalcTextSize(a.Name);
+            draw.AddText(hp + new Vector2(8, -ls.Y), ImGui.GetColorU32(color), a.Name);
+        }
+
+        ImGui.SetCursorScreenPos(tl + new Vector2(0, size.Y + 4));
+        ImGui.TextDisabled($"t={scrubMs / 1000f:F1}s / {replay.TotalMs / 1000f:F1}s - 3D view (drag yaw/pitch/dist; actors at spawn positions)");
+    }
+
+    private static (float X, float Y, float Z) Norm(float x, float y, float z) {
+        var l = MathF.Sqrt(x * x + y * y + z * z);
+        return l > 0 ? (x / l, y / l, z / l) : (0, 0, 1);
+    }
+
+    private static (float X, float Y, float Z) Cross((float X, float Y, float Z) a, (float X, float Y, float Z) b) =>
+        (a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
 
     private void DrawCanvas() {
         var actors = replay!.Actors;
