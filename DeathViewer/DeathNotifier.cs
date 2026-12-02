@@ -92,13 +92,25 @@ public class DeathNotifier {
             new UIForegroundPayload(1), new TextPayload(death.PlayerName), new UIForegroundPayload(0),
             new TextPayload(" has died"));
         Service.ChatGui.Print(new XivChatEntry { Message = msg, Type = cfg.ChatType });
+        DvLog.Info($"chat links printed for {death.PlayerName}");
     }
 
     public void OnLinkClick(uint cmdId, SeString msg) {
         try {
-            var raw = msg.Payloads.OfType<RawPayload>().LastOrDefault();
-            if (raw == null || DeathViewerLinkPayload.Decode(raw) is not { } payload)
+            // The clicked link's payload region ends with RawPayload.LinkTerminator, so
+            // don't just take the last RawPayload - find the one that is actually ours.
+            DeathViewerLinkPayload? payload = null;
+            foreach (var raw in msg.Payloads.OfType<RawPayload>()) {
+                if (DeathViewerLinkPayload.Decode(raw) is { } decoded) {
+                    payload = decoded;
+                    break;
+                }
+            }
+
+            if (payload == null) {
+                DvLog.Debug($"link click ignored, payloads: {string.Join(",", msg.Payloads.Select(p => p.Type))}");
                 return;
+            }
 
             DeathRecord? death;
             lock (Deaths)

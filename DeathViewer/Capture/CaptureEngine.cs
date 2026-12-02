@@ -422,9 +422,10 @@ public sealed class CaptureEngine : IDisposable {
             string[] files;
             lock (sync)
                 files = Directory.GetFiles(segDir, "seg*.mp4").OrderBy(f => f, StringComparer.Ordinal).ToArray();
-            if (files.Length == 0)
+            // The newest segment is still open in ffmpeg (no moov atom yet) - exclude it.
+            if (files.Length <= 1)
                 return null;
-            var keep = files.Skip(Math.Max(0, files.Length - keepCount)).ToArray();
+            var keep = files.Take(files.Length - 1).Skip(Math.Max(0, files.Length - 1 - keepCount)).ToArray();
 
             var name = $"Death_{Sanitize(playerName)}_{deathTime:yyyyMMdd-HHmmss}.mp4";
             var outPath = Path.Combine(cfg.OutputDirectory, name);
