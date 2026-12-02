@@ -491,8 +491,10 @@ public sealed class CaptureEngine : IDisposable {
 
     /// <summary>Assembles the last BufferSeconds of segments into the final mp4. Returns the output path or null.</summary>
     public async Task<string?> FinalizeRecordingAsync(string playerName, DateTime deathTime, CancellationToken ct = default) {
-        if (ffmpegPath == null)
+        if (ffmpegPath == null) {
+            DvLog.Warn("finalize: ffmpeg path is null - no recording was running");
             return null;
+        }
         try {
             var cfg = plugin.Config;
             Directory.CreateDirectory(cfg.OutputDirectory);
@@ -500,10 +502,13 @@ public sealed class CaptureEngine : IDisposable {
             string[] files;
             lock (sync)
                 files = Directory.GetFiles(segDir, "seg*.mp4").OrderBy(f => f, StringComparer.Ordinal).ToArray();
+            DvLog.Info($"finalize: assembling last {keepCount} segments for {playerName} ({files.Length} segment files in buffer, capture {width}x{height})");
             // Segments are fragmented mp4 (empty_moov), so even the segment currently
             // open in ffmpeg is readable - the video can end right at the death.
-            if (files.Length == 0)
+            if (files.Length == 0) {
+                DvLog.Warn("finalize: no segment files captured - ffmpeg received no frames (window minimized/hidden?)");
                 return null;
+            }
             var keep = files.Skip(Math.Max(0, files.Length - keepCount)).ToArray();
 
             var name = $"Death_{Sanitize(playerName)}_{deathTime:yyyyMMdd-HHmmss}.mp4";

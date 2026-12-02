@@ -64,6 +64,19 @@ public unsafe class ArrRecorder : IDisposable {
             zoneInHook = ContentsReplayModule.onZoneInPacket.Hook;
             zoneInHook?.Enable();
             DvLog.Info("packet replay (.dat) recording hook installed (activates only when the in-game Contents Replay setting is ON).");
+
+            // The user asked for .dat recording via the config - turn the game setting on
+            // ourselves instead of nagging. The detour still refuses to touch the game's
+            // recorder while the setting is OFF, because that crashes the game.
+            if (!ReplaySettingOn()) {
+                try {
+                    Service.GameConfig.Set(UiConfigOption.ContentsReplayEnable, 1u);
+                    DvLog.Info("auto-enabled the in-game Contents Replay recording setting (UiConfig ContentsReplayEnable = 1)");
+                } catch (Exception e) {
+                    DvLog.Warn($"could not auto-enable the Contents Replay setting: {e.Message}");
+                }
+            }
+
             WarnIfReplaySettingOff();
         } catch (Exception e) {
             DvLog.Error(e, "failed to initialize packet replay recording");

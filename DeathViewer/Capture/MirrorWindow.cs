@@ -115,18 +115,31 @@ public sealed unsafe class MirrorWindow : IDisposable {
             var width = (int)dev->SwapChain->Width;
             var height = (int)dev->SwapChain->Height;
 
-            var window = CreateWindowExW(0, ClassNamePtr, TitlePtr, WS.WS_POPUP,
-                CW_USEDEFAULT, CW_USEDEFAULT, width, height, HWND.NULL, HMENU.NULL, hInstance, null);
+            // Hidden mode = off-screen (NOT minimized): a minimized window captures at
+            // 160x28 via Windows Graphics Capture and presents no frames.
+            const uint WS_EX_TOOLWINDOW = 0x00000080;
+            var exStyle = WS_EX_TOOLWINDOW;
+            var x = CW_USEDEFAULT;
+            var y = CW_USEDEFAULT;
+            if (startMinimized) {
+                x = GetSystemMetrics(0 /* SM_CXSCREEN */) + 64;
+                y = 0;
+            }
+
+            var window = CreateWindowExW(exStyle, ClassNamePtr, TitlePtr, WS.WS_POPUP,
+                x, y, width, height, HWND.NULL, HMENU.NULL, hInstance, null);
             if (window == HWND.NULL)
                 return;
             hwnd = (nint)window.Value;
-            ShowWindow(window, startMinimized ? SW.SW_SHOWMINNOACTIVE : SW.SW_SHOWNOACTIVATE);
+            ShowWindow(window, SW.SW_SHOWNOACTIVATE);
+            if (startMinimized)
+                MoveOffScreen(window);
 
             try {
                 InitD3D(window, (ID3D11Device*)dev->D3D11Forwarder);
                 bridge.Initialize((ID3D11Device*)dev->D3D11Forwarder);
                 ready = true;
-                DvLog.Info($"mirror window ready ({width}x{height}, minimized={startMinimized})");
+                DvLog.Info($"mirror window ready ({width}x{height}, hiddenOffScreen={startMinimized})");
                 MainLoop(window);
             } finally {
                 ReleaseD3D();
@@ -271,9 +284,35 @@ public sealed unsafe class MirrorWindow : IDisposable {
         if (device != null) { device->Release(); device = null; }
     }
 
+    private const uint SWP_NOSIZE = 0x1, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10;
+    private const uint SC_MINIMIZE = 0xF020;
+    private const uint SIZE_MINIMIZED = 1;
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    private static void MoveOffScreen(HWND w) {
+        // park the window just past the right edge of the primary screen
+        SetWindowPos((IntPtr)w.Value, IntPtr.Zero, GetSystemMetrics(0) + 64, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
     [UnmanagedCallersOnly]
     private static LRESULT WndProc(HWND hWnd, uint msg, WPARAM wParam, LPARAM lParam) {
         switch (msg) {
+            case WM.WM_SYSCOMMAND:
+                // never allow minimizing - a minimized window captures at 160x28 with no frames
+                if ((uint)(wParam.Value & 0xFFF0) == SC_MINIMIZE)
+                    return 0;
+                break;
+            case WM.WM_SIZE:
+                if ((uint)wParam.Value == SIZE_MINIMIZED) {
+                    ShowWindow(hWnd, SW.SW_RESTORE);
+                    MoveOffScreen(hWnd);
+                }
+                return 0;
             case WM.WM_CLOSE:
                 DestroyWindow(hWnd);
                 return 0;
@@ -283,6 +322,7 @@ public sealed unsafe class MirrorWindow : IDisposable {
             default:
                 return DefWindowProcW(hWnd, msg, wParam, lParam);
         }
+        return DefWindowProcW(hWnd, msg, wParam, lParam);
     }
 
     public void Dispose() {

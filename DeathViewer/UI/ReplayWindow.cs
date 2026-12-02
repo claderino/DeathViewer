@@ -73,27 +73,203 @@ public class ReplayWindow : Window {
 
         var death = selected;
         ImGui.Text($"{death.PlayerName} died at {death.TimeOfDeath:HH:mm:ss}");
+        ImGui.SameLine();
+
+        // Action buttons - always visible so there is a clear way to open each artifact,
+        // disabled with an explanation when the artifact is not available (yet).
         if (death.VideoPath is { } video && File.Exists(video)) {
-            ImGui.SameLine();
             if (ImGui.Button("▶ Open video"))
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = video, UseShellExecute = true });
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(video);
+        } else if (death.VideoTask is { IsCompleted: false }) {
+            ImGui.TextDisabled("(recording saving…)");
+        } else {
+            ImGui.BeginDisabled();
+            ImGui.Button("▶ Open video");
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(plugin.Engine.IsRunning
+                    ? "No video was produced for this death - check the [DeathViewer] log lines"
+                    : "Recording was off when this death happened (start it from the DTR bar toggle)");
         }
 
+        ImGui.SameLine();
         // ARR-style .dat playback for this encounter (newest .dat in the output folder).
         var latestDat = GetLatestDat();
         if (latestDat != null) {
-            ImGui.SameLine();
-            if (ImGui.Button("▶ Play .dat (ARR-style replay)"))
+            if (ImGui.Button("▶ Play .dat (ARR-style)"))
                 plugin.ReplayPlayer.Play(latestDat);
-
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(latestDat);
+        } else {
+            ImGui.BeginDisabled();
+            ImGui.Button("▶ Play .dat (ARR-style)");
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("No .dat in the output folder yet - packet replay records one per duty instance (needs the in-game Contents Replay setting ON)");
         }
 
+        ImGui.SameLine();
+        if (ImGui.Button("📂 Recordings folder"))
+            DeathNotifier.OpenFolder(plugin.Config.OutputDirectory);
+
         ImGui.Separator();
-        DrawChart(death);
-        ImGui.Separator();
-        DrawEventTable(death);
+        if (ImGui.BeginTabBar("##deathreplaytabs")) {
+            if (ImGui.BeginTabItem("Top-down replay")) {
+                DrawTopDown(death);
+                ImGui.EndTabItem();
+            }
+
+            if (ImGui.BeginTabItem("Chart & events")) {
+                DrawChart(death);
+                ImGui.Separator();
+                DrawEventTable(death);
+                ImGui.EndTabItem();
+            }
+
+            ImGui.EndTabBar();
+        }
+    }
+
+    // better-deaths-style top-down view: every player as a dot on the arena, scrubbed
+    // through the seconds leading up to (and just past) the death.
+    private bool tdPlaying;
+    private float tdOffset;
+    private DateTime tdWindowStart = DateTime.MinValue;
+
+    private void DrawTopDown(DeathRecord death) {
+        var cfg = plugin.Config;
+        var start = death.TimeOfDeath - TimeSpan.FromSeconds(Math.Max(5, cfg.BufferSeconds));
+        var end = death.TimeOfDeath + TimeSpan.FromSeconds(Math.Max(1, cfg.PostDeathSeconds));
+        var span = Math.Max(1.0, (end - start).TotalSeconds);
+
+        if (tdWindowStart != start) {
+            tdWindowStart = start;
+            tdOffset = (float)span; // start at the death
+            tdPlaying = false;
+        }
+
+        var samples = plugin.Timeline.GetWindow(start, end);
+        if (samples.Count == 0) {
+            ImGui.TextDisabled("No position data captured in this window.");
+            return;
+        }
+
+        if (tdPlaying) {
+            tdOffset += ImGui.GetIO().DeltaTime;
+            if (tdOffset >= span) {
+                tdOffset = (float)span;
+                tdPlaying = false;
+            }
+        }
+
+        // Controls: play/pause + scrub slider + time readout.
+        if (ImGui.Button(tdPlaying ? "⏸ Pause##td" : "▶ Play##td"))
+            tdPlaying = !tdPlaying;
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(Math.Max(100, ImGui.GetContentRegionAvail().X - 90));
+        if (ImGui.SliderFloat("##tdscrub", ref tdOffset, 0f, (float)span, "%.1fs"))
+            tdPlaying = false;
+        ImGui.SameLine();
+        var t = start + TimeSpan.FromSeconds(tdOffset);
+        ImGui.TextDisabled($"{t:HH:mm:ss}  (t-{(death.TimeOfDeath - t).TotalSeconds:N1}s)");
+
+        // Group samples per actor, ordered by time.
+        var byActor = samples.GroupBy(s => s.EntityId)
+            .ToDictionary(g => g.Key, g => g.OrderBy(s => s.Time).ToList());
+
+        // World bounds over the whole window (with padding).
+        var minX = samples.Min(s => s.X);
+        var maxX = samples.Max(s => s.X);
+        var minZ = samples.Min(s => s.Z);
+        var maxZ = samples.Max(s => s.Z);
+        var padX = Math.Max(5f, (maxX - minX) * 0.1f);
+        var padZ = Math.Max(5f, (maxZ - minZ) * 0.1f);
+        minX -= padX; maxX += padX; minZ -= padZ; maxZ += padZ;
+        var rangeX = Math.Max(1f, maxX - minX);
+        var rangeZ = Math.Max(1f, maxZ - minZ);
+
+        var avail = ImGui.GetContentRegionAvail();
+        var size = new Vector2(Math.Max(100, avail.X), Math.Min(420, Math.Max(220, avail.Y - 8)));
+        var origin = ImGui.GetCursorScreenPos();
+        ImGui.InvisibleButton("##tdcanvas", size);
+        var draw = ImGui.GetWindowDrawList();
+        var tl = origin;
+        var br = origin + size;
+        draw.AddRectFilled(tl, br, ImGui.GetColorU32(new Vector4(0.08f, 0.09f, 0.11f, 1f)));
+        draw.AddRect(tl, br, ImGui.GetColorU32(new Vector4(0.4f, 0.4f, 0.45f, 1f)));
+
+        Vector2 Map(float wx, float wz) =>
+            new(tl.X + (wx - minX) / rangeX * size.X, tl.Y + (wz - minZ) / rangeZ * size.Y);
+
+        // Light grid every 10 world units.
+        var gridColor = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.05f));
+        for (var gx = (float)Math.Ceiling(minX / 10) * 10; gx <= maxX; gx += 10) {
+            var a = Map(gx, minZ);
+            var b = Map(gx, maxZ);
+            draw.AddLine(a, b, gridColor);
+        }
+
+        for (var gz = (float)Math.Ceiling(minZ / 10) * 10; gz <= maxZ; gz += 10) {
+            var a = Map(minX, gz);
+            var b = Map(maxX, gz);
+            draw.AddLine(a, b, gridColor);
+        }
+
+        // Death time marker.
+        var deathFrac = (float)((death.TimeOfDeath - start).TotalSeconds / span);
+        draw.AddLine(new Vector2(tl.X + deathFrac * size.X, tl.Y), new Vector2(tl.X + deathFrac * size.X, br.Y),
+            ImGui.GetColorU32(new Vector4(1f, 0.2f, 0.2f, 0.8f)), 2f);
+
+        // Actor dots at the scrubbed time (linear interpolation between samples).
+        var now = start + TimeSpan.FromSeconds(tdOffset);
+        foreach (var (entityId, list) in byActor) {
+            var prev = list[0];
+            var next = list[^1];
+            foreach (var s in list) {
+                if (s.Time <= now)
+                    prev = s;
+                if (s.Time >= now) {
+                    next = s;
+                    break;
+                }
+            }
+
+            float x, z, hp;
+            if (next.Time > prev.Time) {
+                var f = (float)((now - prev.Time).TotalSeconds / (next.Time - prev.Time).TotalSeconds);
+                x = prev.X + (next.X - prev.X) * f;
+                z = prev.Z + (next.Z - prev.Z) * f;
+                hp = prev.HpPct + (next.HpPct - prev.HpPct) * f;
+            } else {
+                x = prev.X; z = prev.Z; hp = prev.HpPct;
+            }
+
+            var p = Map(x, z);
+            var isDead = entityId == death.PlayerId;
+            var color = isDead
+                ? new Vector4(0.95f, 0.2f, 0.2f, 1f)
+                : prev.IsLocal
+                    ? new Vector4(1f, 1f, 1f, 1f)
+                    : new Vector4(0.35f, 0.6f, 0.95f, 1f);
+            draw.AddCircleFilled(p, isDead ? 7f : 5f, ImGui.GetColorU32(color));
+            draw.AddCircle(p, isDead ? 7f : 5f, ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
+            if (isDead) {
+                // X over the dead player
+                draw.AddLine(p + new Vector2(-6, -6), p + new Vector2(6, 6), ImGui.GetColorU32(color), 2f);
+                draw.AddLine(p + new Vector2(-6, 6), p + new Vector2(6, -6), ImGui.GetColorU32(color), 2f);
+            }
+
+            var label = prev.Name;
+            if (hp < 1f)
+                label += $" {hp * 100:N0}%";
+            var labelSize = ImGui.CalcTextSize(label);
+            draw.AddText(p + new Vector2(8, -labelSize.Y / 2), ImGui.GetColorU32(color), label);
+        }
+
+        ImGui.SetCursorScreenPos(tl + new Vector2(0, size.Y + 4));
+        ImGui.TextDisabled($"top-down view, {byActor.Count} players, red line = death at {death.TimeOfDeath:HH:mm:ss} (world units, z down)");
     }
 
     private string? GetLatestDat() {

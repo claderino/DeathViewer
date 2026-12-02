@@ -49,13 +49,18 @@ public class DeathNotifier {
         // Kick off video assembly in the background, delayed so the cut includes
         // PostDeathSeconds of footage after the death; the chat link waits on this task.
         if (plugin.Engine.IsRunning) {
+            DvLog.Info($"video finalize scheduled for {death.PlayerName} (rolls {plugin.Config.PostDeathSeconds}s past the death)");
             death.VideoTask = Task.Run(async () => {
                 var delay = Math.Clamp(plugin.Config.PostDeathSeconds, 0, 30);
                 if (delay > 0)
                     await Task.Delay(TimeSpan.FromSeconds(delay));
                 death.VideoPath = await plugin.Engine.FinalizeRecordingAsync(death.PlayerName, death.TimeOfDeath);
+                if (death.VideoPath == null)
+                    DvLog.Warn($"no video produced for {death.PlayerName} - see finalize messages above");
                 WriteSidecar(death);
             });
+        } else {
+            DvLog.Warn($"engine not running at death of {death.PlayerName} - no video captured (start recording via the DTR bar toggle)");
         }
 
         if (ShouldAnnounceInChat(death))

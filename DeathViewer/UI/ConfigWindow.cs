@@ -123,7 +123,7 @@ public class ConfigWindow : Window {
 
             if (cfg.CaptureSource == CaptureSourceMode.MirrorWindow) {
                 var min = cfg.MirrorStartMinimized;
-                if (ImGui.Checkbox("Start mirror window minimized (background)", ref min)) {
+                if (ImGui.Checkbox("Start mirror window hidden off-screen (background, recommended)", ref min)) {
                     cfg.MirrorStartMinimized = min;
                     cfg.Save();
                 }

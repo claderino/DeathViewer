@@ -17,6 +17,7 @@ public sealed class Plugin : IDalamudPlugin {
     public Configuration Config { get; }
 
     internal CombatEventCapture CombatCapture { get; }
+    internal PositionTimeline Timeline { get; } = new();
     internal CaptureEngine Engine { get; }
     internal DeathNotifier Notifier { get; }
     internal ArrRecorder ArrRecorder { get; }
@@ -146,8 +147,15 @@ public sealed class Plugin : IDalamudPlugin {
     private void PublishMirrorFrame() => Mirror?.PublishGameFrame();
 
     private DateTime lastJanitorRun = DateTime.MinValue;
+    private DateTime lastPositionSample = DateTime.MinValue;
 
     private void OnFrameworkUpdate(IFramework framework) {
+        // Sample player positions ~5x/s for the top-down replay (independent of the 2s janitor cadence).
+        if ((DateTime.UtcNow - lastPositionSample).TotalMilliseconds >= 200) {
+            lastPositionSample = DateTime.UtcNow;
+            Timeline.Sample();
+        }
+
         if ((DateTime.UtcNow - lastJanitorRun).TotalSeconds < 2)
             return;
         lastJanitorRun = DateTime.UtcNow;
