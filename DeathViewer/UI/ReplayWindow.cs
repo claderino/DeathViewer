@@ -75,14 +75,36 @@ public class ReplayWindow : Window {
         ImGui.Text($"{death.PlayerName} died at {death.TimeOfDeath:HH:mm:ss}");
         if (death.VideoPath is { } video && File.Exists(video)) {
             ImGui.SameLine();
-            if (ImGui.Button("Open video"))
+            if (ImGui.Button("▶ Open video"))
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = video, UseShellExecute = true });
+        }
+
+        // ARR-style .dat playback for this encounter (newest .dat in the output folder).
+        var latestDat = GetLatestDat();
+        if (latestDat != null) {
+            ImGui.SameLine();
+            if (ImGui.Button("▶ Play .dat (ARR-style replay)"))
+                plugin.ReplayPlayer.Play(latestDat);
+
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(latestDat);
         }
 
         ImGui.Separator();
         DrawChart(death);
         ImGui.Separator();
         DrawEventTable(death);
+    }
+
+    private string? GetLatestDat() {
+        try {
+            var dir = plugin.Config.OutputDirectory;
+            return Directory.Exists(dir)
+                ? Directory.GetFiles(dir, "*.dat").OrderByDescending(File.GetLastWriteTime).FirstOrDefault()
+                : null;
+        } catch {
+            return null;
+        }
     }
 
     private static void DrawChart(DeathRecord death) {

@@ -91,21 +91,17 @@ public class DeathNotifier {
 
     private void PrintLinks(DeathRecord death) {
         var cfg = plugin.Config;
+        // Single clickable link: opens the DeathRecap-style death list window, where the
+        // video recording, fflogs-style replay and .dat playback can be opened from.
         var msg = new SeString(
             new TextPayload("[DeathViewer] "),
-            linkPayload, new UIForegroundPayload(710), new TextPayload("[▶ Video]"), new UIForegroundPayload(0),
-            new DeathViewerLinkPayload(death.TimeOfDeath.Ticks, DeathViewerLinkPayload.ActionVideo), RawPayload.LinkTerminator,
-            new TextPayload(" "),
-            linkPayload, new UIForegroundPayload(710), new TextPayload("[Replay]"), new UIForegroundPayload(0),
+            linkPayload, new UIForegroundPayload(710), new TextPayload("[Deaths]"), new UIForegroundPayload(0),
             new DeathViewerLinkPayload(death.TimeOfDeath.Ticks, DeathViewerLinkPayload.ActionReplay), RawPayload.LinkTerminator,
-            new TextPayload(" "),
-            linkPayload, new UIForegroundPayload(710), new TextPayload("[Folder]"), new UIForegroundPayload(0),
-            new DeathViewerLinkPayload(death.TimeOfDeath.Ticks, DeathViewerLinkPayload.ActionFolder), RawPayload.LinkTerminator,
             new TextPayload(" "),
             new UIForegroundPayload(1), new TextPayload(death.PlayerName), new UIForegroundPayload(0),
             new TextPayload(" has died"));
         Service.ChatGui.Print(new XivChatEntry { Message = msg, Type = cfg.ChatType });
-        DvLog.Info($"chat links printed for {death.PlayerName}");
+        DvLog.Info($"chat link printed for {death.PlayerName}");
     }
 
     public void OnLinkClick(uint cmdId, SeString msg) {

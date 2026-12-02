@@ -2,11 +2,12 @@
 
 A [Dalamud](https://github.com/goatcorp/Dalamud) plugin that acts as a companion to
 [DeathRecap](https://github.com/Kouzukii/ffxiv-deathrecap): whenever a death is
-reported, DeathViewer prints clickable chat links next to it:
+reported, DeathViewer prints a single clickable chat link next to it:
 
-- **[▶ Video]** — opens a video recording of the last N seconds before the death
-- **[Replay]** — opens an fflogs-style in-game replay (damage-over-time chart + event table)
-- **[Folder]** — opens the folder where recordings are stored
+- **[Deaths]** — opens the DeathRecap-style death list window for the current instance.
+  From there you can open each death's **video recording** (▶ per death), the
+  **fflogs-style replay** (damage-over-time chart + event table for the selected death),
+  and the **ARR-style `.dat` playback** (▶ Play .dat button)
 
 ## Features
 
