@@ -116,12 +116,29 @@ public class ConfigWindow : Window {
                 cfg.Save();
             }
 
-            var src = (int)cfg.CaptureSource;
-            if (ImGui.Combo("Capture source##src", ref src, "Game window\0Picked window\0Whole display\0")) {
-                cfg.CaptureSource = (CaptureSourceMode)src;
+            var srcItems = new[] { CaptureSourceMode.MirrorWindow, CaptureSourceMode.GameWindow, CaptureSourceMode.PickedWindow, CaptureSourceMode.Display };
+            var srcNames = new[] { "Clean mirror window (MoK-style, no overlays)", "Game window", "Picked window", "Whole display" };
+            var src = Array.IndexOf(srcItems, cfg.CaptureSource);
+            if (src < 0)
+                src = 0;
+            if (ImGui.Combo("Capture source##src", ref src, string.Join('\0', srcNames) + '\0')) {
+                cfg.CaptureSource = srcItems[src];
                 cfg.Save();
                 _ = plugin.Engine.StartAsync();
             }
+
+            if (cfg.CaptureSource == CaptureSourceMode.MirrorWindow) {
+                var min = cfg.MirrorStartMinimized;
+                if (ImGui.Checkbox("Start mirror window minimized (background)", ref min)) {
+                    cfg.MirrorStartMinimized = min;
+                    cfg.Save();
+                }
+
+                ImGui.TextDisabled(plugin.Mirror is { Ready: true }
+                    ? "Mirror window: running (recording is overlay-free)"
+                    : "Mirror window: not running");
+            }
+
             if (cfg.CaptureSource == CaptureSourceMode.PickedWindow) {
                 if (ImGui.Button("Pick window to record..."))
                     _ = plugin.Engine.PickWindowAsync();

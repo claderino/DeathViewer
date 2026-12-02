@@ -21,6 +21,7 @@ public sealed class Plugin : IDalamudPlugin {
     internal DeathNotifier Notifier { get; }
     internal ArrRecorder ArrRecorder { get; }
     internal ReplayPlayer ReplayPlayer { get; }
+    internal Capture.MirrorWindow? Mirror;
     private bool wasInPlayback;
 
     internal ConfigWindow ConfigWindow { get; }
@@ -85,6 +86,7 @@ public sealed class Plugin : IDalamudPlugin {
 
         Service.PluginInterface.UiBuilder.Draw += windowSystem.Draw;
         Service.PluginInterface.UiBuilder.Draw += ToggleBar.Draw;
+        Service.PluginInterface.UiBuilder.Draw += PublishMirrorFrame;
         Service.PluginInterface.UiBuilder.OpenConfigUi += ConfigWindow.Toggle;
         Service.PluginInterface.UiBuilder.OpenMainUi += ConfigWindow.Toggle;
 
@@ -143,6 +145,8 @@ public sealed class Plugin : IDalamudPlugin {
         if (Config.RecordingEnabled)
             _ = Engine.StartAsync();
     }
+
+    private void PublishMirrorFrame() => Mirror?.PublishGameFrame();
 
     private DateTime lastJanitorRun = DateTime.MinValue;
 
@@ -210,6 +214,9 @@ public sealed class Plugin : IDalamudPlugin {
         Service.ClientState.Login -= OnLogin;
         Service.PluginInterface.UiBuilder.Draw -= windowSystem.Draw;
         Service.PluginInterface.UiBuilder.Draw -= ToggleBar.Draw;
+        Service.PluginInterface.UiBuilder.Draw -= PublishMirrorFrame;
+        Mirror?.Dispose();
+        Mirror = null;
         Service.PluginInterface.UiBuilder.OpenConfigUi -= ConfigWindow.Toggle;
         Service.PluginInterface.UiBuilder.OpenMainUi -= ConfigWindow.Toggle;
         Service.CommandManager.RemoveHandler("/deathviewer");

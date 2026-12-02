@@ -10,6 +10,7 @@ public enum AnnounceScope {
 }
 
 public enum CaptureSourceMode {
+    MirrorWindow, // MoK-style clean mirror window (game backbuffer without overlays) - default
     GameWindow,
     PickedWindow,
     Display,
@@ -26,7 +27,8 @@ public class Configuration : IPluginConfiguration {
     public int Fps { get; set; } = 30;
     public int Crf { get; set; } = 23;
     public int ScalePercent { get; set; } = 100;
-    public CaptureSourceMode CaptureSource { get; set; } = CaptureSourceMode.GameWindow;
+    public CaptureSourceMode CaptureSource { get; set; } = CaptureSourceMode.MirrorWindow;
+    public bool MirrorStartMinimized { get; set; } = true;
     public string OutputDirectory { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "DeathViewer");
     public string FfmpegPath { get; set; } = string.Empty;

@@ -65,7 +65,7 @@ The `latest` GitHub release is overwritten on every push to `main` by
 | Resolution scale | 100 % | Downscale before encoding |
 | Output folder | `Videos\DeathViewer` | Where death mp4s are saved |
 | ffmpeg path | auto | Empty = auto-detect (PATH, OBS, winget); can download a static build |
-| Capture source | game window | Game window, a picked window, or the whole display |
+| Capture source | clean mirror window (MoK-style) | By default DeathViewer spins up its own Mask-of-Kefka-like borderless background window showing the game backbuffer *without* Dalamud overlays (shared-texture bridge, starts minimized) and records that. Alternatives: game window, a picked window, whole display |
 | Announce for | everyone | Just me / my party / everyone |
 | Only when DeathRecap is loaded | off | Restrict chat links to when DeathRecap is installed |
 | Verbose debug logging | off | More detail in the Dalamud log, tagged `[DeathViewer]` — enable this, reproduce the issue, then share the log (config window has buttons to open the log window/folder) |

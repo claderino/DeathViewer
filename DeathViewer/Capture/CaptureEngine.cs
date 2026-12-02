@@ -289,6 +289,17 @@ public sealed class CaptureEngine : IDisposable {
         cropX = 0;
         cropY = 0;
 
+        // Default: record our own MoK-style clean mirror window (no Dalamud overlays).
+        if (cfg.CaptureSource == CaptureSourceMode.MirrorWindow) {
+            plugin.Mirror ??= new MirrorWindow(cfg.MirrorStartMinimized);
+            if (plugin.Mirror.Start() && plugin.Mirror.Hwnd != 0) {
+                hwnd = plugin.Mirror.Hwnd;
+                DvLog.Info("capturing mirror window (clean, no overlays)");
+            } else {
+                DvLog.Warn("mirror window unavailable - falling back to the game window (overlays will be visible)");
+            }
+        }
+
         var interop = GetCaptureItemInterop();
         var iid = IidGraphicsCaptureItem;
 
