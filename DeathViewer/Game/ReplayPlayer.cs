@@ -169,6 +169,8 @@ public unsafe class ReplayPlayer : IDisposable {
             selectedHeader.localCID = Service.PlayerState.ContentId; // game requires it to match
             SetSavedReplayCids(module, Service.PlayerState.ContentId);
 
+            DvLog.Info($"playback: header IsValid={replay->header.IsValid} IsPlayable={replay->header.IsPlayable} fmtVer={replay->header.replayFormatVersion} gameBuild(hdr)={replay->header.gameBuildNumber} gameBuild(module)={module->gameBuildNumber} contentID={replay->header.contentID} moduleLocalCID={module->localCID} playerCID={Service.PlayerState.ContentId}");
+
             // Workaround for in-instance playback: the game refuses requestPlayback while
             // duty-bound condition flags are set. Clear them just for the request - if the
             // replay starts, the game re-zones us into the replay instance itself; if it
@@ -185,6 +187,7 @@ public unsafe class ReplayPlayer : IDisposable {
                 var agent = addon.Address != 0 && displaySelectedDutyRecording != null
                     ? Service.GameGui.FindAgentInterface(addon).Address
                     : 0;
+                DvLog.Info($"playback: addon=0x{addon.Address:X} delegate={(displaySelectedDutyRecording != null)} agent=0x{agent:X}");
                 if (agent != 0) {
                     var prevHeader = module->savedReplayHeaders[0];
                     module->savedReplayHeaders[0] = selectedHeader;
@@ -228,7 +231,7 @@ public unsafe class ReplayPlayer : IDisposable {
 
         if (customSlot) {
             module->savedReplayHeaders[0] = prevHeader;
-            DvLog.Info($"requestPlayback(original, slot 0) returned {ret}, InPlayback={module->InPlayback}");
+            DvLog.Info($"requestPlayback(original, slot 0) returned {ret}, InPlayback={module->InPlayback}, swappedHeader WasValid={selectedHeader.IsValid} WasPlayable={selectedHeader.IsPlayable}");
         }
 
         return ret;
