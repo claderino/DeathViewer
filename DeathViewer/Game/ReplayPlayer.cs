@@ -176,6 +176,46 @@ public unsafe class ReplayPlayer : IDisposable {
         }
     }
 
+    /// <summary>
+    /// Force-opens the ContentsReplaySetting addon (creating its agent) and hides it again.
+    /// After this, FindAgentInterface("ContentsReplaySetting") resolves for the session.
+    /// </summary>
+    private static unsafe nint EnsureReplayAgent() {
+        try {
+            var module = FFXIVClientStructs.FFXIV.Client.UI.RaptureAtkModule.Instance();
+            if (module == null) {
+                DvLog.Warn("playback: RaptureAtkModule instance is null");
+                return 0;
+            }
+
+            uint addonId = 0;
+            foreach (var row in Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Addon>()) {
+                if (row.Text.ExtractText() == "ContentsReplaySetting") {
+                    addonId = row.RowId;
+                    break;
+                }
+            }
+
+            if (addonId == 0) {
+                DvLog.Warn("playback: ContentsReplaySetting not found in the Addon sheet");
+                return 0;
+            }
+
+            module->OpenAddon(addonId, 0, null, null, 0, 0, 0);
+            var agent = Service.GameGui.FindAgentInterface("ContentsReplaySetting").Address;
+            DvLog.Info($"playback: force-opened the replay menu (addonId={addonId}) -> agent=0x{agent:X}");
+
+            // hide the menu again - the agent stays registered
+            var addon = Service.GameGui.GetAddonByName("ContentsReplaySetting");
+            if (addon.Address != 0)
+                ((FFXIVClientStructs.FFXIV.Component.GUI.AtkUnitBase*)addon.Address)->Hide(true, true, 0);
+            return agent;
+        } catch (Exception e) {
+            DvLog.Warn($"EnsureReplayAgent failed: {e.Message}");
+            return 0;
+        }
+    }
+
     private static unsafe bool[] ClearConditions(byte[] flags) {
         var saved = new bool[flags.Length];
         var cond = Service.Condition.Address;
@@ -242,10 +282,14 @@ public unsafe class ReplayPlayer : IDisposable {
             var started = false;
             try {
                 // FindAgentInterface by addon name works even when the addon isn't visible
-                // (GetAddonByName returns 0 until the menu has been opened once).
+                // (GetAddonByName returns 0 until the menu has been opened once). If the
+                // agent still doesn't exist, force-open the replay menu once (which creates
+                // the addon + agent) and hide it again right after.
                 var agent = displaySelectedDutyRecording != null
                     ? Service.GameGui.FindAgentInterface("ContentsReplaySetting").Address
                     : 0;
+                if (agent == 0)
+                    agent = EnsureReplayAgent();
                 DvLog.Info($"playback: delegate={(displaySelectedDutyRecording != null)} agent=0x{agent:X}");
                 if (agent == 0)
                     Service.ChatGui.PrintError("[DeathViewer] The game's replay-menu agent doesn't exist yet - open Main Menu -> Duty Replay once this session (or use 'Play .dat in 2nd client'), then click Play again.");
