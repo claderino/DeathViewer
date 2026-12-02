@@ -120,7 +120,7 @@ public class DatViewerWindow : Window {
         // forward = normalize(center - cam)
         var f = Norm(cx - camX, cy - camY, cz - camZ);
         var up = Norm(0f, 1f, 0f);
-        var r = Norm(Cross(f, up));
+        var r = Cross(f, up);
         var u = Cross(r, f);
 
         Vector2? Project(float wx, float wy, float wz) {
