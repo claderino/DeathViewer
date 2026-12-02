@@ -27,31 +27,47 @@ public class ReplayWindow : Window {
     }
 
     public override void Draw() {
+        List<DeathRecord> source;
         lock (plugin.Notifier.Deaths) {
-            if (selected == null && plugin.Notifier.Deaths.Count > 0)
-                selected = plugin.Notifier.Deaths[0];
+            // DeathRecap-style: list the deaths of the current encounter/instance first.
+            source = plugin.Notifier.EncounterDeaths.Count > 0
+                ? plugin.Notifier.EncounterDeaths
+                : plugin.Notifier.Deaths;
+            if (selected == null || !source.Contains(selected))
+                selected = source.FirstOrDefault();
         }
 
-        // Death picker
-        lock (plugin.Notifier.Deaths) {
-            if (plugin.Notifier.Deaths.Count > 0) {
-                var current = selected;
-                var names = plugin.Notifier.Deaths
-                    .Select(d => $"{d.PlayerName} - {d.TimeOfDeath:HH:mm:ss}").ToArray();
-                var idx = current != null
-                    ? plugin.Notifier.Deaths.IndexOf(current)
-                    : 0;
-                if (idx < 0)
-                    idx = 0;
-                ImGui.SetNextItemWidth(280);
-                if (ImGui.Combo("Death##picker", ref idx, names, names.Length))
-                    selected = plugin.Notifier.Deaths[idx];
-            } else {
-                ImGui.TextDisabled("No deaths recorded yet.");
-                return;
+        if (source.Count == 0) {
+            ImGui.TextDisabled("No deaths recorded yet.");
+            return;
+        }
+
+        var isEncounter = plugin.Notifier.EncounterDeaths.Count > 0;
+        ImGui.TextDisabled(isEncounter
+            ? $"Deaths in this instance ({source.Count}):"
+            : "No deaths this instance - showing recent deaths:");
+
+        // Death list (newest first)
+        foreach (var d in source) {
+            ImGui.PushID((int)d.TimeOfDeath.Ticks);
+            var isSel = ReferenceEquals(d, selected);
+            if (ImGui.Selectable($"{d.TimeOfDeath:HH:mm:ss}  {d.PlayerName}##sel", isSel))
+                selected = d;
+            ImGui.SameLine();
+            if (d.VideoPath is { } vp && File.Exists(vp)) {
+                if (ImGui.Button("▶##vid"))
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = vp, UseShellExecute = true });
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(vp);
+            } else if (d.VideoTask is { IsCompleted: false }) {
+                ImGui.SameLine();
+                ImGui.TextDisabled("(saving…)");
             }
+
+            ImGui.PopID();
         }
 
+        ImGui.Separator();
         if (selected == null)
             return;
 

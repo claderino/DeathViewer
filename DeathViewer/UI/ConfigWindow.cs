@@ -51,6 +51,12 @@ public class ConfigWindow : Window {
                 cfg.Save();
             }
 
+            var post = cfg.PostDeathSeconds;
+            if (ImGui.SliderInt("Also record this many seconds AFTER the death##post", ref post, 0, 10)) {
+                cfg.PostDeathSeconds = post;
+                cfg.Save();
+            }
+
             var fps = cfg.Fps;
             if (ImGui.SliderInt("Capture FPS##fps", ref fps, 10, 60)) {
                 cfg.Fps = fps;

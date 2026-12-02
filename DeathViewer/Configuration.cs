@@ -22,6 +22,7 @@ public class Configuration : IPluginConfiguration {
     // --- Recording ---
     public bool RecordingEnabled { get; set; } = true;
     public int BufferSeconds { get; set; } = 30;
+    public int PostDeathSeconds { get; set; } = 1; // keep recording this long after the death before cutting the video
     public int Fps { get; set; } = 30;
     public int Crf { get; set; } = 23;
     public int ScalePercent { get; set; } = 100;

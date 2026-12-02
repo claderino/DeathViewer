@@ -17,6 +17,14 @@ public class DeathNotifier {
 
     public readonly List<DeathRecord> Deaths = new();
 
+    /// <summary>Deaths in the current zone/instance (cleared on territory change).</summary>
+    public readonly List<DeathRecord> EncounterDeaths = new();
+
+    public void ClearEncounter() {
+        lock (Deaths)
+            EncounterDeaths.Clear();
+    }
+
     public DeathNotifier(Plugin plugin) {
         this.plugin = plugin;
     }
@@ -35,11 +43,16 @@ public class DeathNotifier {
             Deaths.Insert(0, death);
             if (Deaths.Count > Math.Max(1, plugin.Config.KeepDeaths))
                 Deaths.RemoveRange(Math.Max(1, plugin.Config.KeepDeaths), Deaths.Count - Math.Max(1, plugin.Config.KeepDeaths));
+            EncounterDeaths.Insert(0, death);
         }
 
-        // Kick off video assembly in the background; the link waits on this task.
+        // Kick off video assembly in the background, delayed so the cut includes
+        // PostDeathSeconds of footage after the death; the chat link waits on this task.
         if (plugin.Engine.IsRunning) {
             death.VideoTask = Task.Run(async () => {
+                var delay = Math.Clamp(plugin.Config.PostDeathSeconds, 0, 30);
+                if (delay > 0)
+                    await Task.Delay(TimeSpan.FromSeconds(delay));
                 death.VideoPath = await plugin.Engine.FinalizeRecordingAsync(death.PlayerName, death.TimeOfDeath);
                 WriteSidecar(death);
             });

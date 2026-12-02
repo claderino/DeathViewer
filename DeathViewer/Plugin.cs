@@ -31,6 +31,7 @@ public sealed class Plugin : IDalamudPlugin {
 
     private IDtrBarEntry? dtrEntry;
     private bool lastDtrRecordingState;
+    private uint lastTerritory;
 
     private readonly WindowSystem windowSystem = new("DeathViewer");
 
@@ -154,6 +155,14 @@ public sealed class Plugin : IDalamudPlugin {
         ArrRecorder.ScanForNewReplays();
         CombatCapture.Cleanup(TimeSpan.FromSeconds(Math.Max(30, Config.BufferSeconds) + 10));
         UpdateDtrEntry();
+
+        // New zone/instance: start a fresh encounter death list.
+        var territory = Service.ClientState.TerritoryType;
+        if (territory != lastTerritory) {
+            if (lastTerritory != 0)
+                Notifier.ClearEncounter();
+            lastTerritory = territory;
+        }
 
         // Auto-open the party camera panel when a .dat playback starts.
         var inPlayback = ReplayPlayer.InPlayback;
