@@ -189,6 +189,17 @@ public unsafe class ArrRecorder : IDisposable {
             DvLog.Info($"flush: calling EndRecording now (status 0x{module->status:X2}) - the game should write the .dat immediately");
             module->EndRecording();
             DvLog.Info($"flush: after EndRecording status=0x{module->status:X2} IsRecording={module->IsRecording}");
+
+            // Restart immediately so the rest of the duty keeps being captured, like the
+            // rolling video buffer does (each death produces its own .dat clip).
+            var id = module->initZonePacket.contentFinderCondition;
+            var cfc = id != 0 ? Service.DataManager.GetExcelSheet<ContentFinderCondition>().GetRowOrDefault(id) : null;
+            if (id != 0 && cfc != null && WhitelistedContentTypes.Contains(cfc.Value.ContentType.RowId)) {
+                DvLog.Info("flush: restarting .dat recording for the rest of the duty");
+                StartRecording(module, id);
+            } else {
+                DvLog.Info($"flush: not restarting (content={id})");
+            }
         } catch (Exception e) {
             DvLog.Error(e, "flush failed");
         }
