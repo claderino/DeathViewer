@@ -183,11 +183,12 @@ public unsafe class ReplayPlayer : IDisposable {
             // menu state is set up - the agent path runs the game's own flow.
             var started = false;
             try {
-                var addon = Service.GameGui.GetAddonByName("ContentsReplaySetting");
-                var agent = addon.Address != 0 && displaySelectedDutyRecording != null
-                    ? Service.GameGui.FindAgentInterface(addon).Address
+                // FindAgentInterface by addon name works even when the addon isn't visible
+                // (GetAddonByName returns 0 until the menu has been opened once).
+                var agent = displaySelectedDutyRecording != null
+                    ? Service.GameGui.FindAgentInterface("ContentsReplaySetting").Address
                     : 0;
-                DvLog.Info($"playback: addon=0x{addon.Address:X} delegate={(displaySelectedDutyRecording != null)} agent=0x{agent:X}");
+                DvLog.Info($"playback: delegate={(displaySelectedDutyRecording != null)} agent=0x{agent:X}");
                 if (agent != 0) {
                     var prevHeader = module->savedReplayHeaders[0];
                     module->savedReplayHeaders[0] = selectedHeader;
