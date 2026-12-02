@@ -263,8 +263,13 @@ public unsafe class ReplayPlayer : IDisposable {
                 DvLog.Warn($"agent playback path failed ({e.Message}), falling back to direct requestPlayback");
             }
 
-            if (!started)
+            if (!started) {
+                // last-ditch same-client attempt: the game may refuse when no replay slot is
+                // selected in the module - select slot 0 before invoking.
+                DvLog.Info($"playback: fallback direct invoke (currentReplaySlot={module->currentReplaySlot})");
+                module->currentReplaySlot = 0;
                 ContentsReplayModule.requestPlayback.Invoke(module, CustomSlot);
+            }
 
             if (!module->InPlayback)
                 RestoreConditions(condFlags, savedFlags); // refused - put the flags back
