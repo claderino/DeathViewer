@@ -170,9 +170,14 @@ public sealed class Plugin : IDalamudPlugin {
         // Keep re-asserting the in-game Contents Replay setting while .dat recording is
         // enabled - the write at plugin load can be too early and not stick.
         if (Config.RecordPacketReplay && !ArrRecorder.ReplaySettingOn()) {
-            if (ArrRecorder.EnsureReplaySettingOn())
+            if (ArrRecorder.EnsureReplaySettingOn()) {
                 DvLog.Info("in-game Contents Replay recording setting is now ON - .dat recording active");
-            else if ((DateTime.UtcNow - lastReplaySettingWarn).TotalSeconds >= 30) {
+                try {
+                    ArrRecorder.OnReplaySettingEnabled();
+                } catch (Exception e) {
+                    DvLog.Error(e, "OnReplaySettingEnabled failed");
+                }
+            } else if ((DateTime.UtcNow - lastReplaySettingWarn).TotalSeconds >= 30) {
                 lastReplaySettingWarn = DateTime.UtcNow;
                 DvLog.Warn("Contents Replay setting still reads OFF - .dat recording inactive (use the button in /deathviewer)");
             }

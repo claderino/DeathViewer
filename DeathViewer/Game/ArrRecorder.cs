@@ -100,6 +100,14 @@ public unsafe class ArrRecorder : IDisposable {
         ContentsReplayModule.onZoneInPacket.Original(module, objectId, packet);
 
         try {
+            if (module == null)
+                return;
+
+            var settingOn = ReplaySettingOn();
+            var status = module->status;
+            var id = module->initZonePacket.contentFinderCondition;
+            DvLog.Debug($"zone-in packet: settingOn={settingOn} status=0x{status:X2} content={id}");
+
             // Never touch the game's recorder while its setting is off or the module
             // isn't ready (status bit 0, same guard ARealmRecorded uses) - driving it
             // then crashes the game on zone-in. NOTE: we deliberately do NOT apply
@@ -107,26 +115,56 @@ public unsafe class ArrRecorder : IDisposable {
             // replayable-content check): on current builds those byte patterns can
             // match the wrong code and corrupt the zone-in handler (0xc0000005).
             // With the in-game setting ON the game's own checks pass for duties.
-            if (module == null || !ReplaySettingOn() || (module->status & 1) == 0)
+            if (!settingOn || (status & 1) == 0) {
+                DvLog.Debug($"zone-in packet: skipping recorder (settingOn={settingOn}, status=0x{status:X2})");
                 return;
+            }
 
-            var id = module->initZonePacket.contentFinderCondition;
+            if (id == 0)
+                return;
+            var cfc = Service.DataManager.GetExcelSheet<ContentFinderCondition>().GetRowOrDefault(id);
+            if (cfc == null || !WhitelistedContentTypes.Contains(cfc.Value.ContentType.RowId)) {
+                DvLog.Debug($"zone-in packet: content {id} not whitelisted - no .dat");
+                return;
+            }
+
+            StartRecording(module, id);
+        } catch (Exception e) {
+            DvLog.Error(e, "error in OnZoneInPacket detour");
+        }
+    }
+
+    /// <summary>Called when the in-game Contents Replay setting just flipped ON - if we are already inside a duty, start recording now (the zone-in packet already fired).</summary>
+    public unsafe void OnReplaySettingEnabled() {
+        try {
+            var module = Common.ContentsReplayModule;
+            if (!Common.IsValid(module) || module == null)
+                return;
+            if ((module->status & 1) == 0)
+                return;
+            var territory = Service.ClientState.TerritoryType;
+            var tt = Service.DataManager.GetExcelSheet<TerritoryType>().GetRowOrDefault(territory);
+            var id = tt?.ContentFinderCondition.RowId ?? 0;
             if (id == 0)
                 return;
             var cfc = Service.DataManager.GetExcelSheet<ContentFinderCondition>().GetRowOrDefault(id);
             if (cfc == null || !WhitelistedContentTypes.Contains(cfc.Value.ContentType.RowId))
                 return;
-
-            // Force the game's duty recorder on for this instance (same as ARealmRecorded).
-            ContentsReplayModule.initializeRecording.Original(module);
-            module->BeginRecording();
-            var header = module->replayHeader;
-            header.localCID = 0; // don't bind the replay to our character
-            module->replayHeader = header;
-            DvLog.Info($"packet replay: recording started for content {id} (IsRecording={module->IsRecording})");
+            DvLog.Info($"already inside whitelisted content {id} - starting .dat recording now");
+            StartRecording(module, id);
         } catch (Exception e) {
-            DvLog.Error(e, "error in OnZoneInPacket detour");
+            DvLog.Error(e, "OnReplaySettingEnabled failed");
         }
+    }
+
+    private unsafe void StartRecording(ContentsReplayModule* module, uint contentId) {
+        // Force the game's duty recorder on for this instance (same as ARealmRecorded).
+        ContentsReplayModule.initializeRecording.Original(module);
+        module->BeginRecording();
+        var header = module->replayHeader;
+        header.localCID = 0; // don't bind the replay to our character
+        module->replayHeader = header;
+        DvLog.Info($"packet replay: recording started for content {contentId} (IsRecording={module->IsRecording})");
     }
 
     /// <summary>Copies any new .dat files from the game replay folder into the output directory.</summary>

@@ -48,12 +48,11 @@ public sealed unsafe class MirrorWindow : IDisposable {
 
     private const uint SWP_NOOWNERZORDER = 0x200;
 
-    /// <summary>Moves the mirror window back on-screen, behind all other windows (HWND_BOTTOM).</summary>
+    /// <summary>Moves the mirror window on-screen, behind all other windows (HWND_BOTTOM).</summary>
     public void BringOnScreen() {
         var h = hwnd;
         if (h == 0)
             return;
-        // WGC refuses to capture some fully off-screen windows - park it at (0,0) bottom-most instead.
         SetWindowPos(h, (IntPtr)1 /* HWND_BOTTOM */, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         ShowWindow((HWND)(void*)h, SW.SW_SHOWNOACTIVATE);
     }
@@ -127,32 +126,27 @@ public sealed unsafe class MirrorWindow : IDisposable {
             var width = (int)dev->SwapChain->Width;
             var height = (int)dev->SwapChain->Height;
 
-            // Hidden mode = off-screen (NOT minimized): a minimized window captures at
-            // 160x28 via Windows Graphics Capture and presents no frames.
+            // Hidden mode = on-screen but bottom-most behind everything (NOT minimized and
+            // NOT off-screen): a minimized window captures at 160x28 with no frames, and a
+            // fully off-screen window captures BLACK (DWM never updates its surface).
             // NOTE: no WS_EX_TOOLWINDOW - WGC's CreateForWindow rejects tool windows
             // with ArgumentException.
             const uint exStyle = 0;
-            var x = CW_USEDEFAULT;
-            var y = CW_USEDEFAULT;
-            if (startMinimized) {
-                x = GetSystemMetrics(0 /* SM_CXSCREEN */) + 64;
-                y = 0;
-            }
 
             var window = CreateWindowExW(exStyle, ClassNamePtr, TitlePtr, WS.WS_POPUP,
-                x, y, width, height, HWND.NULL, HMENU.NULL, hInstance, null);
+                0, 0, width, height, HWND.NULL, HMENU.NULL, hInstance, null);
             if (window == HWND.NULL)
                 return;
             hwnd = (nint)window.Value;
             ShowWindow(window, SW.SW_SHOWNOACTIVATE);
             if (startMinimized)
-                MoveOffScreen(window);
+                HideBehind(window);
 
             try {
                 InitD3D(window, (ID3D11Device*)dev->D3D11Forwarder);
                 bridge.Initialize((ID3D11Device*)dev->D3D11Forwarder);
                 ready = true;
-                DvLog.Info($"mirror window ready ({width}x{height}, hiddenOffScreen={startMinimized})");
+                DvLog.Info($"mirror window ready ({width}x{height}, hiddenBehind={startMinimized})");
                 MainLoop(window);
             } finally {
                 ReleaseD3D();
@@ -191,6 +185,23 @@ public sealed unsafe class MirrorWindow : IDisposable {
         var src = published == 0 ? frameTexA : published == 1 ? frameTexB : null;
         if (src == null || backBuffer == null) {
             Thread.Sleep(8);
+            return;
+        }
+
+        // If the game changed resolution, the shared frame texture no longer matches our
+        // backbuffer and CopyResource silently does nothing (black capture) - resize.
+        D3D11_TEXTURE2D_DESC sDesc, bDesc;
+        src->GetDesc(&sDesc);
+        backBuffer->GetDesc(&bDesc);
+        if (sDesc.Width != bDesc.Width || sDesc.Height != bDesc.Height || sDesc.Format != bDesc.Format) {
+            if (backBuffer != null) { backBuffer->Release(); backBuffer = null; }
+            var hr = swapChain->ResizeBuffers(2, sDesc.Width, sDesc.Height, sDesc.Format, 0);
+            if (SUCCEEDED(hr))
+                ResizeBackBuffer();
+            if (SUCCEEDED(hr))
+                DvLog.Info($"mirror: swapchain resized to game frame {sDesc.Width}x{sDesc.Height} fmt={sDesc.Format}");
+            else
+                DvLog.Warn($"mirror: ResizeBuffers failed 0x{(uint)hr:X8}");
             return;
         }
 
@@ -307,9 +318,9 @@ public sealed unsafe class MirrorWindow : IDisposable {
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
 
-    private static void MoveOffScreen(HWND w) {
-        // park the window just past the right edge of the primary screen
-        SetWindowPos((IntPtr)w.Value, IntPtr.Zero, GetSystemMetrics(0) + 64, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    private static void HideBehind(HWND w) {
+        // keep the window on-screen (WGC needs that) but behind all other windows
+        SetWindowPos((IntPtr)w.Value, (IntPtr)1 /* HWND_BOTTOM */, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 
     [UnmanagedCallersOnly]
@@ -323,7 +334,7 @@ public sealed unsafe class MirrorWindow : IDisposable {
             case WM.WM_SIZE:
                 if ((uint)wParam.Value == SIZE_MINIMIZED) {
                     ShowWindow(hWnd, SW.SW_RESTORE);
-                    MoveOffScreen(hWnd);
+                    HideBehind(hWnd);
                 }
                 return 0;
             case WM.WM_CLOSE:

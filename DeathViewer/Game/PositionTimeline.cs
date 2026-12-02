@@ -1,8 +1,9 @@
 using Dalamud.Game.ClientState.Objects.SubKinds;
+using Dalamud.Game.ClientState.Objects.Types;
 
 namespace DeathViewer.Game;
 
-/// <summary>One position sample of a player character at a point in time.</summary>
+/// <summary>One position sample of a combat actor at a point in time.</summary>
 public sealed class PositionSample {
     public DateTime Time;
     public uint EntityId;
@@ -11,11 +12,13 @@ public sealed class PositionSample {
     public float Z;
     public float HpPct = 1f;
     public bool IsLocal;
+    public bool IsPlayer;
+    public uint Territory;
 }
 
 /// <summary>
-/// Rolling timeline of every player character's position (sampled ~5x per second),
-/// used for the better-deaths-style top-down replay around a death.
+/// Rolling timeline of every combat actor's position (players AND enemies, sampled
+/// ~5x per second), used for the better-deaths-style top-down replay around a death.
 /// </summary>
 public sealed class PositionTimeline {
     private readonly List<PositionSample> samples = new();
@@ -27,20 +30,25 @@ public sealed class PositionTimeline {
         try {
             var now = DateTime.Now;
             var localId = Service.ObjectTable.LocalPlayer?.EntityId ?? 0u;
-            var batch = new List<PositionSample>(32);
+            var territory = Service.ClientState.TerritoryType;
+            var batch = new List<PositionSample>(48);
             foreach (var obj in Service.ObjectTable) {
-                if (obj is not IPlayerCharacter pc)
+                if (obj is not IBattleChara bc)
                     continue;
-                var pos = pc.Position;
+                var pos = bc.Position;
                 batch.Add(new PositionSample {
                     Time = now,
-                    EntityId = pc.EntityId,
-                    Name = pc.Name.TextValue,
+                    EntityId = bc.EntityId,
+                    Name = bc.Name.TextValue,
                     X = pos.X,
                     Z = pos.Z,
-                    HpPct = pc.MaxHp > 0 ? (float)pc.CurrentHp / pc.MaxHp : 1f,
-                    IsLocal = pc.EntityId == localId,
+                    HpPct = bc.MaxHp > 0 ? (float)bc.CurrentHp / bc.MaxHp : 1f,
+                    IsLocal = bc.EntityId == localId,
+                    IsPlayer = bc is IPlayerCharacter,
+                    Territory = territory,
                 });
+                if (batch.Count >= 100)
+                    break;
             }
 
             lock (sync) {

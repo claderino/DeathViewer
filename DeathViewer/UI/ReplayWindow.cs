@@ -156,6 +156,16 @@ public class ReplayWindow : Window {
             return;
         }
 
+        // Where this happened: place name of the territory the samples were recorded in.
+        var territoryId = samples.GroupBy(s => s.Territory).OrderByDescending(g => g.Count()).First().Key;
+        var ttRow = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().GetRowOrDefault(territoryId);
+        var placeName = ttRow.HasValue && ttRow.Value.PlaceName.RowId != 0
+            ? ttRow.Value.PlaceName.Value.Name.ExtractText()
+            : $"territory {territoryId}";
+        ImGui.TextDisabled($"📍 {placeName}");
+        ImGui.SameLine();
+        ImGui.TextDisabled($"(world/map coords shown on grid)");
+
         if (tdPlaying) {
             tdOffset += ImGui.GetIO().DeltaTime;
             if (tdOffset >= span) {
@@ -250,11 +260,21 @@ public class ReplayWindow : Window {
             var isDead = entityId == death.PlayerId;
             var color = isDead
                 ? new Vector4(0.95f, 0.2f, 0.2f, 1f)
-                : prev.IsLocal
-                    ? new Vector4(1f, 1f, 1f, 1f)
-                    : new Vector4(0.35f, 0.6f, 0.95f, 1f);
-            draw.AddCircleFilled(p, isDead ? 7f : 5f, ImGui.GetColorU32(color));
-            draw.AddCircle(p, isDead ? 7f : 5f, ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
+                : !prev.IsPlayer
+                    ? new Vector4(0.95f, 0.55f, 0.15f, 1f) // enemy: orange
+                    : prev.IsLocal
+                        ? new Vector4(1f, 1f, 1f, 1f)
+                        : new Vector4(0.35f, 0.6f, 0.95f, 1f); // player: blue
+            if (prev.IsPlayer) {
+                draw.AddCircleFilled(p, isDead ? 7f : 5f, ImGui.GetColorU32(color));
+                draw.AddCircle(p, isDead ? 7f : 5f, ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
+            } else {
+                // enemies as squares
+                var r = isDead ? 7f : 6f;
+                draw.AddRectFilled(p - new Vector2(r, r), p + new Vector2(r, r), ImGui.GetColorU32(color));
+                draw.AddRect(p - new Vector2(r, r), p + new Vector2(r, r), ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
+            }
+
             if (isDead) {
                 // X over the dead player
                 draw.AddLine(p + new Vector2(-6, -6), p + new Vector2(6, 6), ImGui.GetColorU32(color), 2f);
@@ -269,7 +289,8 @@ public class ReplayWindow : Window {
         }
 
         ImGui.SetCursorScreenPos(tl + new Vector2(0, size.Y + 4));
-        ImGui.TextDisabled($"top-down view, {byActor.Count} players, red line = death at {death.TimeOfDeath:HH:mm:ss} (world units, z down)");
+        var players = byActor.Count(a => a.Value[0].IsPlayer);
+        ImGui.TextDisabled($"top-down: {players} players (circles), {byActor.Count - players} enemies (squares), red line = death at {death.TimeOfDeath:HH:mm:ss} (z down)");
     }
 
     private string? GetLatestDat() {
