@@ -102,6 +102,8 @@ public unsafe class ReplayPlayer : IDisposable {
 
     private static AsmPatch? TryPatch(nint address, byte?[] bytes) => Patches.TryPatch(address, bytes);
 
+    private DateTime lastPlayRequest = DateTime.MinValue;
+
     /// <summary>Starts playback of the given .dat file through the game's replay system.</summary>
     public bool Play(string path) {
         try {
@@ -109,6 +111,11 @@ public unsafe class ReplayPlayer : IDisposable {
                 Service.ChatGui.PrintError("[DeathViewer] Native playback is unavailable (ARealmRecorded is driving replays) - use 'Copy to ARR' and play it there.");
                 return false;
             }
+
+            // Debounce: repeated clicks within 2s do nothing (the game needs a moment to enter playback).
+            if ((DateTime.UtcNow - lastPlayRequest).TotalSeconds < 2)
+                return false;
+            lastPlayRequest = DateTime.UtcNow;
 
             var module = Common.ContentsReplayModule;
             if (module == null)
@@ -127,7 +134,9 @@ public unsafe class ReplayPlayer : IDisposable {
             SetSavedReplayCids(module, Service.PlayerState.ContentId);
 
             ContentsReplayModule.requestPlayback.Invoke(module, CustomSlot);
-            DvLog.Info($"DeathViewer: playback requested for {path}");
+            DvLog.Info($"DeathViewer: playback requested for {path} (InPlayback={module->InPlayback})");
+            if (!module->InPlayback)
+                Service.ChatGui.PrintError("[DeathViewer] The game refused playback - leave the duty first (vanilla replays only start outside the instance), then click Play .dat again.");
             return true;
         } catch (Exception e) {
             DvLog.Error(e, "failed to start playback");
@@ -146,8 +155,11 @@ public unsafe class ReplayPlayer : IDisposable {
 
         var ret = ContentsReplayModule.requestPlayback.Original(module, slot);
 
-        if (customSlot)
+        if (customSlot) {
             module->savedReplayHeaders[0] = prevHeader;
+            DvLog.Info($"requestPlayback(original, slot 0) returned {ret}, InPlayback={module->InPlayback}");
+        }
+
         return ret;
     }
 
@@ -172,6 +184,18 @@ public unsafe class ReplayPlayer : IDisposable {
 
         if (!module->InPlayback || loadedReplay == null)
             return;
+
+        // Same fixes ARealmRecorded applies during playback: clear the "occupied in
+        // cutscene" condition (blocks the replay from starting) and normalize the first
+        // chapter type (dungeons drop the barrier as chapter type 5, trials as 1).
+        try {
+            var cond = Service.Condition.Address;
+            if (cond != 0)
+                *(bool*)(cond + (int)Dalamud.Game.ClientState.Conditions.ConditionFlag.OccupiedInCutSceneEvent) = false;
+        } catch { }
+
+        if (module->chapters.length > 0 && module->chapters[0] != null && module->chapters[0]->type == 1)
+            module->chapters[0]->type = 5;
 
         module->dataLoadType = 0;
         module->dataOffset = 0;

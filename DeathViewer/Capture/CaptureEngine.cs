@@ -58,6 +58,8 @@ public sealed class CaptureEngine : IDisposable {
 
     private int width;
     private int height;
+    private int ffmpegW;
+    private int ffmpegH;
     private int cropX;
     private int cropY;
     private bool running;
@@ -151,7 +153,14 @@ public sealed class CaptureEngine : IDisposable {
             width = item.Size.Width;
             height = item.Size.Height;
 
-            framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice!, DirectXPixelFormat.B8G8R8A8UIntNormalized, 3, item.Size);
+            // For window capture, let WGC scale frames down to the configured output size on
+            // the GPU - the readback + ffmpeg pipe then work with far fewer pixels, which is
+            // what actually limits the frame rate. Monitor capture keeps full size (cropping
+            // happens in ffmpeg instead).
+            var poolSize = ComputePoolSize();
+            ffmpegW = poolSize.w;
+            ffmpegH = poolSize.h;
+            framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice!, DirectXPixelFormat.B8G8R8A8UIntNormalized, 4, poolSize.size);
             framePool.FrameArrived += OnFrameArrived;
             session = framePool.CreateCaptureSession(item);
             item.Closed += OnItemClosed;
@@ -161,7 +170,7 @@ public sealed class CaptureEngine : IDisposable {
 
             lock (sync) running = true;
             LastError = null;
-            DvLog.Info($"DeathViewer: recording started ({width}x{height} @ {cfg.Fps}fps, buffer {cfg.BufferSeconds}s) via {ffmpegPath}");
+            DvLog.Info($"DeathViewer: recording started ({ffmpegW}x{ffmpegH} @ {cfg.Fps}fps, buffer {cfg.BufferSeconds}s) via {ffmpegPath}");
             return true;
         } catch (Exception e) {
             LastError = e.Message;
@@ -229,7 +238,10 @@ public sealed class CaptureEngine : IDisposable {
                 cropY = 0;
                 width = newItem.Size.Width;
                 height = newItem.Size.Height;
-                framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 3, newItem.Size);
+                var poolSize = ComputePoolSize();
+                ffmpegW = poolSize.w;
+                ffmpegH = poolSize.h;
+                framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 4, poolSize.size);
                 framePool.FrameArrived += OnFrameArrived;
                 session?.Dispose();
                 session = framePool.CreateCaptureSession(newItem);
@@ -419,12 +431,17 @@ public sealed class CaptureEngine : IDisposable {
 
     private void StartFfmpeg() {
         var cfg = plugin.Config;
-        var scale = Math.Clamp(cfg.ScalePercent, 10, 100) / 100.0;
         var vf = string.Empty;
-        if (cropX != 0 || cropY != 0)
+        if (cropX != 0 || cropY != 0) {
+            // monitor capture: full-size frames come in, crop to the window and scale in ffmpeg
+            var scale = Math.Clamp(cfg.ScalePercent, 10, 100) / 100.0;
             vf = $"crop={Math.Max(1, width - cropX)}:{Math.Max(1, height - cropY)}:{cropX}:{cropY},";
-        // libx264 needs even dimensions - round down to even after scaling.
-        vf += $"scale=trunc(iw*{scale}/2)*2:trunc(ih*{scale}/2)*2:flags=lanczos";
+            // libx264 needs even dimensions - round down to even after scaling.
+            vf += $"scale=trunc(iw*{scale}/2)*2:trunc(ih*{scale}/2)*2:flags=lanczos";
+        }
+        // window capture: the frame pool already delivers frames at ffmpegW x ffmpegH
+        // (GPU-side scaling), so no video filter is needed.
+        var vfArg = vf.Length > 0 ? $"-vf \"{vf}\" " : string.Empty;
         var segPattern = Path.Combine(segDir, "seg%05d.mp4").Replace('\\', '/');
         // -use_wallclock_as_timestamps: rawvideo pipe input has no timestamps, so without
         // this ffmpeg assumes a constant -r rate. If WGC delivers frames slower than that
@@ -433,8 +450,8 @@ public sealed class CaptureEngine : IDisposable {
         // -force_key_frames: guarantee a keyframe every SegmentSeconds so the segment muxer
         // actually splits every SegmentSeconds (libx264's default keyint is much longer).
         var args = $"-hide_banner -loglevel error " +
-                   $"-f rawvideo -use_wallclock_as_timestamps 1 -pix_fmt bgra -s {width}x{height} -i pipe:0 " +
-                   $"-vf \"{vf}\" -c:v libx264 -preset veryfast -crf {Math.Clamp(cfg.Crf, 0, 51)} -pix_fmt yuv420p -an " +
+                   $"-f rawvideo -use_wallclock_as_timestamps 1 -pix_fmt bgra -s {ffmpegW}x{ffmpegH} -i pipe:0 " +
+                   $"{vfArg}-c:v libx264 -preset veryfast -crf {Math.Clamp(cfg.Crf, 0, 51)} -pix_fmt yuv420p -an " +
                    $"-force_key_frames \"expr:gte(t,n_forced*{SegmentSeconds})\" " +
                    $"-f segment -segment_time {SegmentSeconds} -reset_timestamps 1 " +
                    $"-segment_format_options movflags=+frag_keyframe+empty_moov+default_base_moof \"{segPattern}\"";
@@ -489,7 +506,19 @@ public sealed class CaptureEngine : IDisposable {
 
     private long frameCount;
     private DateTime lastFrameLog = DateTime.MinValue;
-    private readonly SemaphoreSlim frameGate = new(1, 1);
+    // Allow several frames in flight - dropping only happens when ALL slots are busy,
+    // which keeps the delivered fps close to the display rate instead of halving it.
+    private readonly SemaphoreSlim frameGate = new(4, 4);
+
+    private (int w, int h, Windows.Graphics.SizeInt32 size) ComputePoolSize() {
+        var cfg = plugin.Config;
+        if (cfg.CaptureSource == CaptureSourceMode.Display || cropX != 0 || cropY != 0)
+            return (width, height, new Windows.Graphics.SizeInt32 { Width = width, Height = height });
+        var scale = Math.Clamp(cfg.ScalePercent, 10, 100) / 100.0;
+        var w = Math.Max(2, (int)(width * scale) / 2 * 2);
+        var h = Math.Max(2, (int)(height * scale) / 2 * 2);
+        return (w, h, new Windows.Graphics.SizeInt32 { Width = w, Height = h });
+    }
 
     private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args) {
         if (disposed)
