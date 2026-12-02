@@ -73,7 +73,7 @@ public static class FfmpegLocator {
         try {
             Directory.CreateDirectory(dir);
             var zipPath = Path.Combine(dir, "ffmpeg.zip");
-            DvLog.Info("DeathViewer: downloading ffmpeg (this can take a moment)...");
+            DvLog.Info("downloading ffmpeg (this can take a moment)...");
             using (var http = new HttpClient())
             using (var resp = await http.GetAsync(DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
             {
@@ -92,7 +92,7 @@ public static class FfmpegLocator {
             File.Copy(exe, dest, overwrite: true);
             return dest;
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: ffmpeg download failed");
+            DvLog.Error(e, "ffmpeg download failed");
             return null;
         }
     }

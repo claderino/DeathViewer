@@ -6,9 +6,9 @@ using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
-using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
 using TerraFX.Interop.DirectX;
 using TerraFX.Interop.Windows;
+using static TerraFX.Interop.DirectX.DirectX;
 using static TerraFX.Interop.Windows.Windows;
 
 namespace DeathViewer.Capture;
@@ -146,7 +146,7 @@ public sealed class CaptureEngine : IDisposable {
             return true;
         } catch (Exception e) {
             LastError = e.Message;
-            DvLog.Error(e, "DeathViewer: failed to start capture");
+            DvLog.Error(e, "failed to start capture");
             Stop();
             return false;
         }
@@ -193,7 +193,7 @@ public sealed class CaptureEngine : IDisposable {
             SwitchItem(picked);
             return true;
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: window picker failed");
+            DvLog.Error(e, "window picker failed");
             return false;
         }
     }
@@ -219,7 +219,7 @@ public sealed class CaptureEngine : IDisposable {
                 // restart ffmpeg so the new resolution is picked up
                 RestartFfmpeg();
             } catch (Exception e) {
-                DvLog.Error(e, "DeathViewer: failed to switch capture item");
+                DvLog.Error(e, "failed to switch capture item");
             }
         }
     }
@@ -259,11 +259,20 @@ public sealed class CaptureEngine : IDisposable {
 
     private unsafe void CreateDevice() {
         EnsureComWrappers();
-        // Reuse the game's own D3D11 device as the source for the WinRT capture device.
-        var gameDev = Device.Instance();
-        if (gameDev == null || gameDev->D3D11Forwarder == null)
-            throw new InvalidOperationException("Game D3D11 device unavailable.");
-        var dev = (ID3D11Device*)gameDev->D3D11Forwarder;
+        // Use our OWN D3D11 device for the capture frame pool. Wrapping the game's device
+        // makes frame surfaces live on the game's device, and touching them from the
+        // capture thread while the game renders crashes with access violations.
+        ID3D11Device* dev;
+        var levels = new[] { D3D_FEATURE_LEVEL.D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL.D3D_FEATURE_LEVEL_11_0 };
+        HRESULT hr;
+        fixed (D3D_FEATURE_LEVEL* lv = levels) {
+            hr = D3D11CreateDevice(null, D3D_DRIVER_TYPE.D3D_DRIVER_TYPE_HARDWARE, HMODULE.NULL,
+                (uint)D3D11_CREATE_DEVICE_FLAG.D3D11_CREATE_DEVICE_BGRA_SUPPORT, lv, (uint)levels.Length,
+                D3D11.D3D11_SDK_VERSION, &dev, null, null);
+        }
+
+        if (FAILED(hr) || dev == null)
+            throw new InvalidOperationException($"D3D11CreateDevice failed: 0x{(uint)hr:X8}");
 
         IDXGIDevice* dxgi = null;
         dev->QueryInterface(__uuidof<IDXGIDevice>(), (void**)&dxgi);
@@ -281,10 +290,12 @@ public sealed class CaptureEngine : IDisposable {
             } catch {
                 winrtDevice = (IDirect3DDevice)Marshal.GetObjectForIUnknown(ptr);
             }
+
             Marshal.Release(ptr);
         } finally {
             if (dxgi != null)
                 dxgi->Release();
+            dev->Release();
         }
     }
 
@@ -415,24 +426,18 @@ public sealed class CaptureEngine : IDisposable {
     }
 
     private void OnItemClosed(GraphicsCaptureItem sender, object args) {
-        DvLog.Warn("DeathViewer: capture item closed");
+        DvLog.Warn("capture item closed");
         lock (sync) running = false;
     }
 
     private long frameCount;
     private DateTime lastFrameLog = DateTime.MinValue;
+    private readonly SemaphoreSlim frameGate = new(1, 1);
 
     private void OnFrameArrived(Direct3D11CaptureFramePool sender, object args) {
         if (disposed)
             return;
         try {
-            frameCount++;
-            if ((DateTime.UtcNow - lastFrameLog).TotalSeconds >= 10) {
-                lastFrameLog = DateTime.UtcNow;
-                DvLog.Debug($"capture: {frameCount / 10.0:N1} frames/s written to ffmpeg ({width}x{height})");
-                frameCount = 0;
-            }
-
             var cfg = plugin.Config;
             var fps = Math.Clamp(cfg.Fps, 1, 240);
             var now = DateTime.UtcNow;
@@ -440,29 +445,46 @@ public sealed class CaptureEngine : IDisposable {
                 return;
             lastFrameTime = now;
 
-            using var frame = sender.TryGetNextFrame();
-            if (frame == null)
-                return;
+            frameCount++;
+            if ((DateTime.UtcNow - lastFrameLog).TotalSeconds >= 10) {
+                lastFrameLog = DateTime.UtcNow;
+                DvLog.Debug($"capture: {frameCount / 10.0:N1} frames/s written to ffmpeg ({width}x{height})");
+                frameCount = 0;
+            }
 
-            ProcessFrameAsync(frame).Wait();
+            // Never block the capture callback thread (blocking it in Task.Wait crashed
+            // the game with an access violation inside the awaited WinRT call).
+            // Drop the frame if a previous one is still being processed.
+            if (!frameGate.Wait(0))
+                return;
+            _ = ProcessFrameAsync(sender);
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: frame processing failed");
+            DvLog.Error(e, "frame dispatch failed");
         }
     }
 
-    private async Task ProcessFrameAsync(Direct3D11CaptureFrame frame) {
-        using var bitmap = await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface, BitmapAlphaMode.Ignore);
-        var size = frame.ContentSize;
-        var buffer = new Windows.Storage.Streams.Buffer((uint)(size.Width * size.Height * 4));
-        bitmap.CopyToBuffer(buffer);
-        using var reader = DataReader.FromBuffer(buffer);
-        var bytes = new byte[buffer.Length];
-        reader.ReadBytes(bytes);
-        lock (sync) {
-            if (!running || ffmpegStdin == null || ffmpeg is not { HasExited: false })
+    private async Task ProcessFrameAsync(Direct3D11CaptureFramePool sender) {
+        try {
+            using var frame = sender.TryGetNextFrame();
+            if (frame == null)
                 return;
-            ffmpegStdin.Write(bytes, 0, bytes.Length);
-            ffmpegStdin.Flush();
+            using var bitmap = await SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface, BitmapAlphaMode.Ignore);
+            var size = frame.ContentSize;
+            var buffer = new Windows.Storage.Streams.Buffer((uint)(size.Width * size.Height * 4));
+            bitmap.CopyToBuffer(buffer);
+            using var reader = DataReader.FromBuffer(buffer);
+            var bytes = new byte[buffer.Length];
+            reader.ReadBytes(bytes);
+            lock (sync) {
+                if (!running || ffmpegStdin == null || ffmpeg is not { HasExited: false })
+                    return;
+                ffmpegStdin.Write(bytes, 0, bytes.Length);
+                ffmpegStdin.Flush();
+            }
+        } catch (Exception e) {
+            DvLog.Error(e, "frame copy failed");
+        } finally {
+            frameGate.Release();
         }
     }
 
@@ -502,10 +524,10 @@ public sealed class CaptureEngine : IDisposable {
                 return outPath;
             }
 
-            DvLog.Warn("DeathViewer: failed to assemble recording");
+            DvLog.Warn("failed to assemble recording");
             return null;
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: finalize recording failed");
+            DvLog.Error(e, "finalize recording failed");
             return null;
         }
     }
@@ -559,7 +581,7 @@ public sealed class CaptureEngine : IDisposable {
                 }
             }
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: janitor failed");
+            DvLog.Error(e, "janitor failed");
         }
     }
 

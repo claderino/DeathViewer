@@ -130,7 +130,7 @@ public class CombatEventCapture : IDisposable {
                 }
             }
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: error in ActionEffect detour");
+            DvLog.Error(e, "error in ActionEffect detour");
         }
     }
 
@@ -179,7 +179,7 @@ public class CombatEventCapture : IDisposable {
                 }
             }
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: error in ActorControl detour");
+            DvLog.Error(e, "error in ActorControl detour");
         }
     }
 

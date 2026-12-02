@@ -49,7 +49,7 @@ public unsafe class ReplayPlayer : IDisposable {
             return;
         try {
             if (!Common.IsValid(Common.ContentsReplayModule)) {
-                DvLog.Warn("DeathViewer: ContentsReplayModule not valid - .dat playback disabled.");
+                DvLog.Warn("ContentsReplayModule not valid - .dat playback disabled.");
                 return;
             }
 
@@ -79,9 +79,9 @@ public unsafe class ReplayPlayer : IDisposable {
             forceFastForwardPatch = TryPatch("0F 83 ?? ?? ?? ?? 41 0F B7 46 02 4D 8D 46 0C", new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
 
             initialized = true;
-            DvLog.Info("DeathViewer: native .dat playback ready.");
+            DvLog.Info("native .dat playback ready.");
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: failed to initialize .dat playback - video recording is unaffected");
+            DvLog.Error(e, "failed to initialize .dat playback - video recording is unaffected");
         }
     }
 
@@ -130,7 +130,7 @@ public unsafe class ReplayPlayer : IDisposable {
             DvLog.Info($"DeathViewer: playback requested for {path}");
             return true;
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: failed to start playback");
+            DvLog.Error(e, "failed to start playback");
             return false;
         }
     }
@@ -161,7 +161,7 @@ public unsafe class ReplayPlayer : IDisposable {
             else
                 UnloadReplay();
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: error in ReceiveActorControlPacket detour");
+            DvLog.Error(e, "error in ReceiveActorControlPacket detour");
         }
     }
 

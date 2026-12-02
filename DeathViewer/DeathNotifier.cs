@@ -139,7 +139,7 @@ public class DeathNotifier {
                     break;
             }
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: link click failed");
+            DvLog.Error(e, "link click failed");
         }
     }
 
@@ -150,7 +150,7 @@ public class DeathNotifier {
                 if (!task.Wait(TimeSpan.FromSeconds(60)))
                     Service.ChatGui.PrintError("[DeathViewer] Recording is still being saved, try again in a moment.");
             } catch (Exception e) {
-                DvLog.Error(e, "DeathViewer: waiting for recording failed");
+                DvLog.Error(e, "waiting for recording failed");
             }
         }
 
@@ -191,7 +191,7 @@ public class DeathNotifier {
             };
             File.WriteAllText(sidecar, JsonConvert.SerializeObject(data, Formatting.Indented));
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: failed to write sidecar json");
+            DvLog.Error(e, "failed to write sidecar json");
         }
     }
 }

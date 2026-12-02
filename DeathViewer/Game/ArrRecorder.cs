@@ -51,12 +51,12 @@ public unsafe class ArrRecorder : IDisposable {
             Hypostasis.Dalamud.DalamudApi.SigScanner.InjectSignatures();
 
             if (plugin.Config.SkipPacketReplayIfArrLoaded && ArrLoaded) {
-                DvLog.Info("DeathViewer: ARealmRecorded is loaded - it drives the .dat recording, DeathViewer will just collect the files.");
+                DvLog.Info("ARealmRecorded is loaded - it drives the .dat recording, DeathViewer will just collect the files.");
                 return;
             }
 
             if (!Common.IsValid(Common.ContentsReplayModule)) {
-                DvLog.Warn("DeathViewer: ContentsReplayModule signature not resolved - .dat recording disabled.");
+                DvLog.Warn("ContentsReplayModule signature not resolved - .dat recording disabled.");
                 return;
             }
 
@@ -73,9 +73,9 @@ public unsafe class ArrRecorder : IDisposable {
             ContentsReplayModule.onZoneInPacket.CreateHook(OnZoneInPacketDetour);
             zoneInHook = ContentsReplayModule.onZoneInPacket.Hook;
             zoneInHook?.Enable();
-            DvLog.Info("DeathViewer: packet replay (.dat) recording enabled.");
+            DvLog.Info("packet replay (.dat) recording enabled.");
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: failed to initialize packet replay recording");
+            DvLog.Error(e, "failed to initialize packet replay recording");
         }
     }
 
@@ -100,7 +100,7 @@ public unsafe class ArrRecorder : IDisposable {
             module->replayHeader = header;
             DvLog.Info($"packet replay: recording started for content {id} (IsRecording={module->IsRecording})");
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: error in OnZoneInPacket detour");
+            DvLog.Error(e, "error in OnZoneInPacket detour");
         }
     }
 
@@ -128,7 +128,7 @@ public unsafe class ArrRecorder : IDisposable {
                 DvLog.Info($"DeathViewer: saved packet replay {dest}");
             }
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: failed to collect replay .dat");
+            DvLog.Error(e, "failed to collect replay .dat");
         }
     }
 

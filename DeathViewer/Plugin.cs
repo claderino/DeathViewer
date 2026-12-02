@@ -103,7 +103,7 @@ public sealed class Plugin : IDalamudPlugin {
             dtrEntry.Tooltip = new SeString(new TextPayload("DeathViewer: click to start/stop the recording buffer"));
             dtrEntry.Shown = Config.ShowDtrToggle;
         } catch (Exception e) {
-            DvLog.Error(e, "DeathViewer: failed to create DTR bar entry");
+            DvLog.Error(e, "failed to create DTR bar entry");
         }
     }
 
@@ -130,12 +130,12 @@ public sealed class Plugin : IDalamudPlugin {
             Config.RecordingEnabled = false;
             Config.Save();
             Engine.Stop();
-            DvLog.Info("DeathViewer: recording stopped");
+            DvLog.Info("recording stopped");
         } else {
             Config.RecordingEnabled = true;
             Config.Save();
             _ = Engine.StartAsync();
-            DvLog.Info("DeathViewer: recording started");
+            DvLog.Info("recording started");
         }
 
         UpdateDtrEntry();
