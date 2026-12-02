@@ -39,6 +39,12 @@ public class ConfigWindow : Window {
                 cfg.Save();
             }
 
+            var showDtr = cfg.ShowDtrToggle;
+            if (ImGui.Checkbox("Show toggle in the server info bar (DTR bar, top of screen)", ref showDtr)) {
+                cfg.ShowDtrToggle = showDtr;
+                cfg.Save();
+            }
+
             var buffer = cfg.BufferSeconds;
             if (ImGui.SliderInt("Buffer length (seconds of video kept for each death)##buffer", ref buffer, 5, 300)) {
                 cfg.BufferSeconds = buffer;

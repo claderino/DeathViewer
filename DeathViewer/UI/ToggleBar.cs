@@ -28,7 +28,7 @@ public class ToggleBar {
         var color = recording ? new Vector4(0.9f, 0.25f, 0.25f, 1f) : new Vector4(0.5f, 0.5f, 0.55f, 1f);
         ImGui.PushStyleColor(ImGuiCol.Text, color);
         if (ImGui.Button(recording ? "● Recording - click to stop" : "○ Stopped - click to record")) {
-            ToggleRecording();
+            plugin.ToggleRecording();
         }
 
         ImGui.PopStyleColor();
@@ -43,20 +43,5 @@ public class ToggleBar {
             ImGui.TextDisabled(err.Length > 60 ? err[..60] + "…" : err);
 
         ImGui.End();
-    }
-
-    public void ToggleRecording() {
-        var cfg = plugin.Config;
-        if (plugin.Engine.IsRunning) {
-            cfg.RecordingEnabled = false;
-            cfg.Save();
-            plugin.Engine.Stop();
-            Service.PluginLog.Information("DeathViewer: recording stopped via toggle bar");
-        } else {
-            cfg.RecordingEnabled = true;
-            cfg.Save();
-            _ = plugin.Engine.StartAsync();
-            Service.PluginLog.Information("DeathViewer: recording started via toggle bar");
-        }
     }
 }

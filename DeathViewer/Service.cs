@@ -18,6 +18,7 @@ internal class Service {
     [PluginService] internal static IFramework Framework { get; private set; } = null!;
     [PluginService] internal static IPluginLog PluginLog { get; private set; } = null!;
     [PluginService] internal static IGameInteropProvider GameInteropProvider { get; private set; } = null!;
+    [PluginService] internal static IDtrBar DtrBar { get; private set; } = null!;
 
     internal static void Initialize(IDalamudPluginInterface pluginInterface) {
         pluginInterface.Create<Service>();

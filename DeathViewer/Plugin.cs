@@ -1,4 +1,7 @@
 using Dalamud.Game.Command;
+using Dalamud.Game.Gui.Dtr;
+using Dalamud.Game.Text.SeStringHandling;
+using Dalamud.Game.Text.SeStringHandling.Payloads;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -19,6 +22,9 @@ public sealed class Plugin : IDalamudPlugin {
     internal ReplayWindow ReplayWindow { get; }
     internal RecordingsWindow RecordingsWindow { get; }
     internal ToggleBar ToggleBar { get; }
+
+    private IDtrBarEntry? dtrEntry;
+    private bool lastDtrRecordingState;
 
     private readonly WindowSystem windowSystem = new("DeathViewer");
 
@@ -55,8 +61,55 @@ public sealed class Plugin : IDalamudPlugin {
         Service.PluginInterface.UiBuilder.OpenConfigUi += ConfigWindow.Toggle;
         Service.PluginInterface.UiBuilder.OpenMainUi += ConfigWindow.Toggle;
 
+        SetupDtrEntry();
+
         Service.ClientState.Login += OnLogin;
         Service.Framework.Update += OnFrameworkUpdate;
+    }
+
+    private void SetupDtrEntry() {
+        try {
+            dtrEntry = Service.DtrBar.Get("DeathViewer", DtrText());
+            dtrEntry.OnClick += _ => ToggleRecording();
+            dtrEntry.Tooltip = new SeString(new TextPayload("DeathViewer: click to start/stop the recording buffer"));
+            dtrEntry.Shown = Config.ShowDtrToggle;
+        } catch (Exception e) {
+            Service.PluginLog.Error(e, "DeathViewer: failed to create DTR bar entry");
+        }
+    }
+
+    private SeString DtrText() {
+        var recording = Engine.IsRunning;
+        return new SeString(
+            new UIForegroundPayload((ushort)(recording ? 17 : 1)),
+            new TextPayload(recording ? "● REC" : "○ DV"));
+    }
+
+    private void UpdateDtrEntry() {
+        if (dtrEntry == null)
+            return;
+        var recording = Engine.IsRunning;
+        if (recording == lastDtrRecordingState && dtrEntry.Text != null)
+            return;
+        lastDtrRecordingState = recording;
+        dtrEntry.Text = DtrText();
+        dtrEntry.Shown = Config.ShowDtrToggle;
+    }
+
+    internal void ToggleRecording() {
+        if (Engine.IsRunning) {
+            Config.RecordingEnabled = false;
+            Config.Save();
+            Engine.Stop();
+            Service.PluginLog.Information("DeathViewer: recording stopped");
+        } else {
+            Config.RecordingEnabled = true;
+            Config.Save();
+            _ = Engine.StartAsync();
+            Service.PluginLog.Information("DeathViewer: recording started");
+        }
+
+        UpdateDtrEntry();
     }
 
     private void OnLogin() {
@@ -72,6 +125,7 @@ public sealed class Plugin : IDalamudPlugin {
         lastJanitorRun = DateTime.UtcNow;
         Engine.Janitor();
         CombatCapture.Cleanup(TimeSpan.FromSeconds(Math.Max(30, Config.BufferSeconds) + 10));
+        UpdateDtrEntry();
     }
 
     private void OnCommand(string command, string arguments) {
@@ -111,6 +165,11 @@ public sealed class Plugin : IDalamudPlugin {
         Service.PluginInterface.UiBuilder.OpenMainUi -= ConfigWindow.Toggle;
         Service.CommandManager.RemoveHandler("/deathviewer");
         Service.CommandManager.RemoveHandler("/dv");
+        try {
+            dtrEntry?.Dispose();
+        } catch {
+            // ignored
+        }
         windowSystem.RemoveAllWindows();
         CombatCapture.DeathDetected -= Notifier.OnDeath;
         CombatCapture.Dispose();

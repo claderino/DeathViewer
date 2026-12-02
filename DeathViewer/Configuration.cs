@@ -43,6 +43,7 @@ public class Configuration : IPluginConfiguration {
 
     // --- Toggle bar ---
     public bool ShowToggleBar { get; set; } = true;
+    public bool ShowDtrToggle { get; set; } = true;
 
     public void Save() => Service.PluginInterface.SavePluginConfig(this);
 }
