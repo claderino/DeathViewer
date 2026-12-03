@@ -20,6 +20,8 @@ public unsafe class DatViewerWindow : Window {
     private float yaw = 0.6f, pitch = 0.9f, dist = 60f;
     private Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap? mapBg;
     private Lumina.Excel.Sheets.Map? mapRow;
+    private uint pendingMapTerritory;
+    private string prevMapBgPath = "";
 
     public DatViewerWindow(Plugin plugin) : base("DeathViewer .dat replay###deathviewerDatViewer") {
         this.plugin = plugin;
@@ -36,6 +38,8 @@ public unsafe class DatViewerWindow : Window {
         IsOpen = true;
         mapBg = null;
         mapRow = null;
+        pendingMapTerritory = 0;
+        DvLog.Info($"dat viewer: opened {Path.GetFileName(path)} (content {replay?.ContentId})");
         if (replay == null) {
             Service.ChatGui.PrintError($"[DeathViewer] Could not parse {path}");
             return;
@@ -67,14 +71,12 @@ public unsafe class DatViewerWindow : Window {
                 return;
             }
 
+            // OpenMapByMapId switches the map asynchronously - poll CurrentMapBgPath in
+            // Draw() until it reflects the new territory, then load the texture.
+            prevMapBgPath = agentMap->CurrentMapBgPath.ToString();
             agentMap->OpenMapByMapId(mr.RowId, territory);
-            var bgPath = agentMap->CurrentMapBgPath.ToString();
-            if (!string.IsNullOrEmpty(bgPath)) {
-                mapBg = Service.TextureProvider.GetFromGame(bgPath).GetWrapOrDefault();
-                DvLog.Info($"dat viewer: map background '{bgPath}' loaded for territory {territory} (content {replay.ContentId})");
-            } else {
-                DvLog.Warn("dat viewer: CurrentMapBgPath empty after OpenMapByMapId - plain grid");
-            }
+            pendingMapTerritory = territory;
+            DvLog.Info($"dat viewer: resolving map background for territory {territory} (content {replay.ContentId}), was '{prevMapBgPath}'");
 
             // if the call opened the map window, hide it again
             var mapAddon = Service.GameGui.GetAddonByName("Map");
@@ -85,7 +87,28 @@ public unsafe class DatViewerWindow : Window {
         }
     }
 
+    private void PollMapBackground() {
+        if (pendingMapTerritory == 0 || mapBg != null)
+            return;
+        try {
+            var agentMap = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentMap.Instance();
+            if (agentMap == null)
+                return;
+            var bgPath = agentMap->CurrentMapBgPath.ToString();
+            // the map has switched once the path changed to a non-empty ui/map path
+            if (!string.IsNullOrEmpty(bgPath) && bgPath != prevMapBgPath && bgPath.StartsWith("ui/map/", StringComparison.OrdinalIgnoreCase)) {
+                mapBg = Service.TextureProvider.GetFromGame(bgPath).GetWrapOrDefault();
+                pendingMapTerritory = 0;
+                DvLog.Info($"dat viewer: map background '{bgPath}' loaded (texture {(mapBg != null ? "ok" : "FAILED")})");
+            }
+        } catch (Exception e) {
+            DvLog.Warn($"dat viewer: map poll failed: {e.Message}");
+            pendingMapTerritory = 0;
+        }
+    }
+
     public override void Draw() {
+        PollMapBackground();
         if (replay == null) {
             ImGui.TextDisabled("No .dat loaded. Use the 👁 View button on a .dat in the Recordings window.");
             return;
