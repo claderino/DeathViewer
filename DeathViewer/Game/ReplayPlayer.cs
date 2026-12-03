@@ -236,57 +236,47 @@ public unsafe class ReplayPlayer : IDisposable {
             var condFlags = new byte[] { 25, 31, 32, 34, 35, 56, 58 }; // Occupied, OccupiedInEvent, OccupiedInQuestEvent, BoundByDuty, OccupiedInCutSceneEvent, BoundByDuty56, WatchingCutscene
             var savedFlags = ClearConditions(condFlags);
 
-            // ARR-style: drive the vanilla ContentsReplaySetting menu agent. Calling
-            // requestPlayback directly is refused by the game (returns false) unless the
-            // menu state is set up - the agent path runs the game's own flow.
-            var started = false;
-            try {
-                // FindAgentInterface by addon name works even when the addon isn't visible
-                // (GetAddonByName returns 0 until the menu has been opened once). If the
-                // agent still doesn't exist, force-open the replay menu once (which creates
-                // the addon + agent) and hide it again right after.
-                var agent = displaySelectedDutyRecording != null
-                    ? Service.GameGui.FindAgentInterface("ContentsReplaySetting").Address
-                    : 0;
-                DvLog.Info($"playback: delegate={(displaySelectedDutyRecording != null)} agent=0x{agent:X}");
-                if (agent == 0)
-                    Service.ChatGui.PrintError("[DeathViewer] The game's replay-menu agent doesn't exist yet - open Main Menu -> Duty Replay once this session (or use 'Play .dat in 2nd client'), then click Play again.");
-                if (agent != 0) {
-                    var prevHeader = module->savedReplayHeaders[0];
-                    module->savedReplayHeaders[0] = selectedHeader;
-                    *(byte*)(agent + 0x2C) = 0;  // selected slot
-                    *(byte*)(agent + 0x2A) = 1;  // menu state flag
-                    displaySelectedDutyRecording!(agent);
-                    module->savedReplayHeaders[0] = prevHeader;
-                    *(byte*)(agent + 0x2C) = CustomSlot;
-                    started = true;
-                }
-            } catch (Exception e) {
-                DvLog.Warn($"agent playback path failed ({e.Message}), falling back to direct requestPlayback");
-            }
+            // Force the gates requestPlayback checks (from Ghidra decomp of the game binary:
+            // requestPlayback @ 0x849E80, inner begin @ 0x8497a0):
+            //   status&4==0 (not saving packets - this is what blocks while recording),
+            //   playbackControls&7==0, dataLoadType==0, the content lookup keyed by
+            //   initZonePacket.territoryType (0x5D2) must resolve, the replay-menu agent
+            //   (0x56) must exist (the first call auto-creates it, so invoke twice), and
+            //   savedReplayHeaders[slot] must be version 5, info&1, localCID == ours.
+            var cfc = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.ContentFinderCondition>().GetRowOrDefault(selectedHeader.contentID);
+            var territoryId = cfc?.TerritoryType.RowId ?? 0;
 
-            if (!started) {
-                // last-ditch same-client attempt: the game may refuse when no replay slot is
-                // selected in the module - select slot 0 before invoking.
-                DvLog.Info($"playback: fallback direct invoke (currentReplaySlot={module->currentReplaySlot})");
-                module->currentReplaySlot = 0;
-                ContentsReplayModule.requestPlayback.Invoke(module, CustomSlot);
-            }
+            var savedStatus = module->status;
+            var savedControls = module->playbackControls;
+            var savedTerritory = module->initZonePacket.territoryType;
+            var savedLoadType = module->dataLoadType;
+            var prevHeader = module->savedReplayHeaders[0];
 
-            // If the game still refuses requestPlayback (menu/agent gate), try driving
-            // beginPlayback directly - our 931/segment hooks handle the actual playback.
+            module->status &= 0xFB;           // clear "saving packets" bit
+            module->playbackControls &= 0xF8; // clear low 3 bits
+            if (territoryId != 0)
+                module->initZonePacket.territoryType = (ushort)territoryId;
+            module->dataLoadType = 0;
+            selectedHeader.info |= 1; // "up to date" bit required by the inner begin
+            selectedHeader.localCID = Service.PlayerState.ContentId;
+            module->savedReplayHeaders[0] = selectedHeader;
+
+            DvLog.Info($"playback: forced invoke (territory={territoryId}, content={selectedHeader.contentID}, status was 0x{savedStatus:X2})");
+            var ret = ContentsReplayModule.requestPlayback.Invoke(module, 0);
+            DvLog.Info($"playback: requestPlayback pass 1 -> {ret}, InPlayback={module->InPlayback}");
+            if (!ret)
+                ret = ContentsReplayModule.requestPlayback.Invoke(module, 0); // pass 2: agent 0x56 now exists
+            DvLog.Info($"playback: requestPlayback pass 2 -> {ret}, InPlayback={module->InPlayback}");
+
             if (!module->InPlayback) {
-                try {
-                    DvLog.Info("playback: requestPlayback refused - trying direct beginPlayback");
-                    ContentsReplayModule.beginPlayback.Invoke(module, true);
-                    DvLog.Info($"playback: after direct beginPlayback, InPlayback={module->InPlayback}");
-                } catch (Exception e) {
-                    DvLog.Warn($"direct beginPlayback failed: {e.Message}");
-                }
+                // refused - restore everything we touched
+                module->savedReplayHeaders[0] = prevHeader;
+                module->status = savedStatus;
+                module->playbackControls = savedControls;
+                module->initZonePacket.territoryType = savedTerritory;
+                module->dataLoadType = savedLoadType;
+                RestoreConditions(condFlags, savedFlags);
             }
-
-            if (!module->InPlayback)
-                RestoreConditions(condFlags, savedFlags); // refused - put the flags back
 
             DvLog.Info($"DeathViewer: playback requested for {path} (InPlayback={module->InPlayback})");
             if (!module->InPlayback)
