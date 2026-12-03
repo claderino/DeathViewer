@@ -134,7 +134,7 @@ public sealed class Plugin : IDalamudPlugin {
             DvLog.Info("recording stopped");
             // also end + flush the in-progress .dat so it is saved now, not at duty end
             if (Config.RecordPacketReplay && !ArrRecorder.ArrLoaded)
-                ArrRecorder.FlushRecording();
+                ArrRecorder.FlushRecording(restart: false);
         } else {
             Config.RecordingEnabled = true;
             Config.Save();
@@ -262,10 +262,10 @@ public sealed class Plugin : IDalamudPlugin {
                 Config.Save();
                 Engine.Stop();
                 if (Config.RecordPacketReplay && !ArrRecorder.ArrLoaded)
-                    ArrRecorder.FlushRecording();
+                    ArrRecorder.FlushRecording(restart: false);
                 break;
             case "dat flush":
-                ArrRecorder.FlushRecording();
+                ArrRecorder.FlushRecording(restart: false);
                 break;
             default:
                 ConfigWindow.Toggle();

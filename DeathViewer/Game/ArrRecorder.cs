@@ -176,7 +176,7 @@ public unsafe class ArrRecorder : IDisposable {
     private uint attemptedKickTerritory;
 
     /// <summary>Flushes the in-progress .dat now by calling the game's EndRecording (the same thing the game does at duty end) - the buffered packets are written to the replay folder immediately.</summary>
-    public unsafe void FlushRecording() {
+    public unsafe void FlushRecording(bool restart = true) {
         try {
             var module = Common.ContentsReplayModule;
             if (!Common.IsValid(module) || module == null)
@@ -191,7 +191,13 @@ public unsafe class ArrRecorder : IDisposable {
             DvLog.Info($"flush: after EndRecording status=0x{module->status:X2} IsRecording={module->IsRecording}");
 
             // Restart immediately so the rest of the duty keeps being captured, like the
-            // rolling video buffer does (each death produces its own .dat clip).
+            // rolling video buffer does (each death produces its own .dat clip). When the
+            // user explicitly stops recording, don't restart - just save what we have.
+            if (!restart) {
+                DvLog.Info("flush: not restarting (explicit stop)");
+                return;
+            }
+
             var id = module->initZonePacket.contentFinderCondition;
             var cfc = id != 0 ? Service.DataManager.GetExcelSheet<ContentFinderCondition>().GetRowOrDefault(id) : null;
             if (id != 0 && cfc != null && WhitelistedContentTypes.Contains(cfc.Value.ContentType.RowId)) {
