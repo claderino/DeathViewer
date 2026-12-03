@@ -88,23 +88,33 @@ public sealed class FakeServer : IDisposable {
     }
 
     private string BuildLobbyResponse(string cmd, string requestXml) {
-        // Flat-map XML parser: tag names are the keys, nesting does not matter.
-        // Include every key any lobby handler reads so one canned response satisfies all.
+        // The response XML is parsed into a tag->value map (lookup fn exe+0x1C62330) and
+        // handlers navigate head/params/item (schema strings at 0x241ba70-0x241c260).
+        // Lobby commands seen in sendCmd (exe+0x1A4EDB0): session/get_init (login, reads
+        // sessionKey+lastaccess via handler exe+0x1A4BDB0), session/set_fin, view/get_init,
+        // information/get_headline_all, userdata/get_history, plus world-list (zoneId/
+        // ticketId, handler exe+0x1A4CE70) and character-info commands. One superset
+        // response covers all of them; the client logs tell us if a key is still missing.
         var xml =
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
             "<response><head>" +
             "<return_code>OK</return_code><return_status>OK</return_status>" +
-            "</head><params><item>" +
+            "</head><params>" +
+            "<item>" +
             "<gamesession>DeathViewer</gamesession>" +
-            "<world>1</world><worldid>1</worldid>" +
-            "<characterid>1</characterid><characterId>1</characterId>" +
             "<sessionid>DeathViewer</sessionid>" +
-            "<zoneId>1</zoneId><zoneid>1</zoneid>" +
+            "<characterid>1</characterid><characterId>1</characterId>" +
             $"<sessionKey>{sessionKeyHex}</sessionKey>" +
             "<lastaccess>0</lastaccess>" +
             "<ticketId>DeathViewer</ticketId>" +
             "<lsb_id>1</lsb_id>" +
-            "</item></params></response>";
+            "<zoneId>1</zoneId><zoneid>1</zoneid>" +
+            "<world>1</world><worldid>1</worldid><worldId>1</worldId>" +
+            "<name>DeathViewer</name>" +
+            "</item>" +
+            "<item><id>1</id><worldId>1</worldId><name>DeathViewer</name><zoneId>1</zoneId><status>1</status></item>" +
+            "<item><characterid>1</characterid><characterId>1</characterId><name>DeathViewer</name><world>1</world><worldId>1</worldId><zoneId>1</zoneId></item>" +
+            "</params></response>";
         return cmd + xml;
     }
 
@@ -262,6 +272,21 @@ public sealed class FakeServer : IDisposable {
             // Point the lobby at our stub and skip the bootup version check there.
             File.WriteAllText(Path.Combine(userDir, "ffxiv.cfg"),
                 $"LobbyHost01 = 127.0.0.1\nLobbyPort01 = {LobbyPort}\nSkipBootupVercheck = 1\n");
+
+            // Stage the chosen replay into the OFFLINE client's own replay folder
+            // (<userpath>/replay/FFXIV_<cid>_000.dat) so its Duty Replay menu lists it.
+            if (replayPath != null && File.Exists(replayPath)) {
+                try {
+                    var cid = Service.PlayerState.ContentId;
+                    var rdir = Path.Combine(userDir, "replay");
+                    Directory.CreateDirectory(rdir);
+                    var slot = Path.Combine(rdir, $"FFXIV_{cid:X16}_000.dat");
+                    File.Copy(replayPath, slot, overwrite: true);
+                    DvLog.Info($"offline client: staged {Path.GetFileName(replayPath)} as {slot}");
+                } catch (Exception e) {
+                    DvLog.Warn($"offline client: could not stage replay into userpath: {e.Message}");
+                }
+            }
 
             var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1)
                 .Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
