@@ -298,8 +298,25 @@ public sealed class FakeServer : IDisposable {
                 }
             }
 
-            var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1)
-                .Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
+            // Forward the current session args, but DROP any existing -userpath: the game is
+            // normally already launched with -userpath=<Documents dir> (updater cmdline,
+            // dv_survey_ffxivupdater64_exe.txt), and if both are present the first one wins -
+            // our appended -userpath would be ignored and the offline client would read the
+            // REAL config and go to the real lobby (no [fake-lobby] connections - the exact
+            // iteration-2 symptom).
+            var forwarded = new List<string>();
+            var rawArgs = Environment.GetCommandLineArgs().Skip(1).ToList();
+            for (var i = 0; i < rawArgs.Count; i++) {
+                var a = rawArgs[i];
+                if (a.StartsWith("-userpath=", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (a.Equals("-userpath", StringComparison.OrdinalIgnoreCase) && i + 1 < rawArgs.Count) {
+                    i++; // skip the value token too
+                    continue;
+                }
+                forwarded.Add(a.Contains(' ') ? $"\"{a}\"" : a);
+            }
+            var args = string.Join(" ", forwarded);
             // Launch through ffxivboot (the game exe alone hits the boot check); boot
             // understands -userpath and execs the game with the forwarded session args.
             var gameDir = Path.GetDirectoryName(exe)!;
@@ -310,13 +327,24 @@ public sealed class FakeServer : IDisposable {
             var boot64 = Path.Combine(bootDir, "ffxivboot64.exe");
             var boot32 = Path.Combine(bootDir, "ffxivboot.exe");
             var launchExe = File.Exists(boot64) ? boot64 : File.Exists(boot32) ? boot32 : exe;
-            var psi = new System.Diagnostics.ProcessStartInfo(launchExe, $"{args} -userpath=\"{userDir}\"".Trim()) {
+            var finalArgs = $"{args} -userpath=\"{userDir}\"".Trim();
+            var psi = new System.Diagnostics.ProcessStartInfo(launchExe, finalArgs) {
                 UseShellExecute = true,
                 WorkingDirectory = Path.GetDirectoryName(launchExe),
             };
-            System.Diagnostics.Process.Start(psi);
-            DvLog.Info($"offline client launched via {launchExe} (userpath={userDir}, lobby=127.0.0.1:{LobbyPort}, replay={(replayPath == null ? "none" : Path.GetFileName(replayPath))})");
-            Service.ChatGui.Print($"[DeathViewer] Offline client launched via {Path.GetFileName(launchExe)} - watch for [fake-lobby] requests in the log.");
+            var proc = System.Diagnostics.Process.Start(psi);
+            DvLog.Info($"offline client launched via {launchExe} args='{finalArgs}' (userpath={userDir}, lobby=127.0.0.1:{LobbyPort}, replay={(replayPath == null ? "none" : Path.GetFileName(replayPath))})");
+            Service.ChatGui.Print($"[DeathViewer] Offline client launched via {Path.GetFileName(launchExe)} (pid {proc?.Id.ToString() ?? "?"}) - watch for [fake-lobby] requests in the log.");
+            // verify the boot stub didn't die instantly (e.g. bad args / missing dll)
+            _ = Task.Run(async () => {
+                try {
+                    await Task.Delay(5000);
+                    if (proc is { HasExited: true })
+                        DvLog.Warn($"offline client process {proc.Id} exited immediately, code={proc.ExitCode} - boot stub rejected the args");
+                    else
+                        DvLog.Info($"offline client process {proc?.Id} still running after 5s");
+                } catch { }
+            });
             return true;
         } catch (Exception e) {
             DvLog.Error(e, "offline client launch failed");
