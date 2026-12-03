@@ -13,6 +13,12 @@ public sealed class DatActor {
     public uint? DeathMs;
     /// <summary>BNpcName row id for NPC spawns (u32 @+0xC of the 0x012C payload); 0 for players.</summary>
     public uint NameId;
+    /// <summary>Raw model field of an NPC spawn (u32 @+0x8 of 0x012C); 0 for players.</summary>
+    public uint ModelField;
+    /// <summary>ClassJob id (u8 @+0x1A of the 0x00D1 payload); 0 for NPCs.</summary>
+    public byte Job;
+    /// <summary>Level (u8 @+0x1B of the 0x00D1 payload).</summary>
+    public byte Level;
 }
 
 /// <summary>An ActorControl (0x03A3) or status (0x0175) event from the replay.</summary>
@@ -49,6 +55,9 @@ public sealed class DatReplay {
     private const int PlayerSpawnNameOff = 0x252;
     private const int NpcSpawnPosOff = 0x200;
     private const int NpcSpawnNameIdOff = 0x0C;
+    private const int NpcSpawnModelOff = 0x08;
+    private const int PlayerSpawnJobOff = 0x1A;
+    private const int PlayerSpawnLevelOff = 0x1B;
 
     // FFXIVReplay file layout: sizeof(Header)=0x68, ChapterArray = 4 + 64*0xC = 0x304.
     private const int DataOffset = 0x68 + 0x304;
@@ -101,6 +110,8 @@ public sealed class DatReplay {
                             Y = BitConverter.ToSingle(bytes, data + PlayerSpawnPosOff + 4),
                             Z = BitConverter.ToSingle(bytes, data + PlayerSpawnPosOff + 8),
                             SpawnMs = ms,
+                            Job = len > PlayerSpawnLevelOff ? bytes[data + PlayerSpawnJobOff] : (byte)0,
+                            Level = len > PlayerSpawnLevelOff ? bytes[data + PlayerSpawnLevelOff] : (byte)0,
                         };
                         actors[oid] = a;
                         break;
@@ -115,6 +126,7 @@ public sealed class DatReplay {
                             Z = BitConverter.ToSingle(bytes, data + NpcSpawnPosOff + 8),
                             SpawnMs = ms,
                             NameId = len >= NpcSpawnNameIdOff + 4 ? BitConverter.ToUInt32(bytes, data + NpcSpawnNameIdOff) : 0u,
+                            ModelField = len >= NpcSpawnModelOff + 4 ? BitConverter.ToUInt32(bytes, data + NpcSpawnModelOff) : 0u,
                         };
                         actors[oid] = a;
                         break;

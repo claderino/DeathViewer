@@ -95,5 +95,12 @@ everything needed. Option B stays available as the vanilla-fidelity buttons.
        Events panel with names resolved from the Status sheet; NPC names resolved
        from the BNpcName sheet via Lumina (`NpcSpawn` nameId = u32 @+0xC, verified
        on captures: 25601/25602 …), read straight from sqpack — no game state needed.
-6. [ ] Optional later: effect results `0x034A`, real terrain/models from sqpack
+6. [x] Visual assets from sqpack: player job icons (`ui/icon/0621xx.tex`, icon =
+       62100 + ClassJob id, job byte = u8 @+0x1A of `0x00D1`) drawn in the party list
+       and on markers; NPC thumbnails = bind-pose software render of the monster
+       `.mdl` (Lumina `MdlFile`/`Model`, z-buffer rasterizer in `Game/ActorVisuals.cs`,
+       model field = u32 @+0x8 of `0x012C`). All cached, fallback to plain markers.
+       Note: no sqpack on the analysis machine, so the MDL path candidates are
+       best-effort with graceful fallback — verify in game.
+7. [ ] Optional later: effect results `0x034A`, textured/animated models
        (needs full client re-implementation — see limits above)

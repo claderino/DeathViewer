@@ -172,6 +172,11 @@ public unsafe class DatViewerWindow : Window {
             foreach (var p in players) {
                 ImGui.SameLine();
                 ImGui.PushID((int)p.EntityId);
+                var icon = ActorVisuals.GetJobIcon(p.Job);
+                if (icon != null) {
+                    ImGui.Image(icon.Handle, new Vector2(18, 18));
+                    ImGui.SameLine();
+                }
                 if (ImGui.Button($"🎥 {p.Name}##follow"))
                     followId = followId == p.EntityId ? 0u : p.EntityId;
                 ImGui.PopID();
@@ -350,6 +355,11 @@ public unsafe class DatViewerWindow : Window {
                     : new Vector4(0.95f, 0.55f, 0.15f, 1f);
             if (baseP is { } bp)
                 draw.AddLine(bp, hp, ImGui.GetColorU32(new Vector4(color.X, color.Y, color.Z, 0.5f)), 2f);
+            var img = a.IsPlayer ? ActorVisuals.GetJobIcon(a.Job)?.Handle : ActorVisuals.GetNpcThumbnail(a.ModelField)?.Handle;
+            if (img is { } ih) {
+                var isz = a.IsPlayer ? 22f : 44f;
+                draw.AddImage(ih, hp + new Vector2(-isz / 2, -isz - 6), hp + new Vector2(isz / 2, -6));
+            }
             draw.AddCircleFilled(hp, a.IsPlayer ? 6f : 7f, ImGui.GetColorU32(color));
             draw.AddCircle(hp, followed ? 10f : (a.IsPlayer ? 6f : 7f), ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
             if (followed)
@@ -432,6 +442,11 @@ public unsafe class DatViewerWindow : Window {
                 : a.IsPlayer
                     ? new Vector4(0.35f, 0.6f, 0.95f, 1f)
                     : new Vector4(0.95f, 0.55f, 0.15f, 1f);
+            var img2 = a.IsPlayer ? ActorVisuals.GetJobIcon(a.Job)?.Handle : ActorVisuals.GetNpcThumbnail(a.ModelField)?.Handle;
+            if (img2 is { } ih2) {
+                var isz = a.IsPlayer ? 20f : 36f;
+                draw.AddImage(ih2, p + new Vector2(-isz / 2, -isz - 4), p + new Vector2(isz / 2, -4));
+            }
             if (a.IsPlayer) {
                 draw.AddCircleFilled(p, 6f, ImGui.GetColorU32(color));
                 draw.AddCircle(p, 6f, ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
