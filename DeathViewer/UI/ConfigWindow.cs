@@ -15,6 +15,28 @@ public class ConfigWindow : Window {
         };
     }
 
+    /// <summary>Opens a file picker over the output dir + the game's replay folder and plays the chosen .dat natively.</summary>
+    private void PickAndPlayDat() {
+        try {
+            var cfg = plugin.Config;
+            var initial = Directory.Exists(cfg.OutputDirectory)
+                ? cfg.OutputDirectory
+                : (Directory.Exists(Game.ArrRecorder.ReplayFolder) ? Game.ArrRecorder.ReplayFolder : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+            using var ofd = new System.Windows.Forms.OpenFileDialog {
+                Filter = "Duty replay (*.dat)|*.dat|All files (*.*)|*.*",
+                Title = "Play back a .dat recording",
+                InitialDirectory = initial,
+                Multiselect = false,
+            };
+            if (ofd.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrEmpty(ofd.FileName))
+                return;
+            plugin.ReplayPlayer.Play(ofd.FileName);
+        } catch (Exception e) {
+            DvLog.Error(e, "dat picker failed");
+            Service.ChatGui.PrintError($"[DeathViewer] Could not open the file picker: {e.Message} - use the recordings window instead.");
+        }
+    }
+
     public override void Draw() {
         var cfg = plugin.Config;
 
@@ -184,6 +206,13 @@ public class ConfigWindow : Window {
             ImGui.TextWrapped("The .dat uses the game's own duty-replay recorder (same as ARealmRecorded). " +
                                 "Files are copied from the game's replay folder into the output folder. " +
                                 "Play them back with the ▶ Play button (or in ARealmRecorded), then use the party camera panel to swing the view to any party member.");
+
+            if (ImGui.Button("▶ Play back a .dat file…"))
+                PickAndPlayDat();
+            ImGui.SameLine();
+            if (ImGui.Button("Browse all recordings"))
+                plugin.RecordingsWindow.Toggle();
+            ImGui.TextDisabled("Play natively from the overworld/inn; in-duty use the 👁 View button in the recordings window.");
             var replayOn = Service.GameConfig.TryGet(Dalamud.Game.Config.UiConfigOption.ContentsReplayEnable, out uint v) && v != 0;
             ImGui.TextDisabled(replayOn
                 ? "In-game 'Contents Replay' recording setting: ON"
