@@ -175,17 +175,24 @@ public sealed class FakeServer : IDisposable {
 
             var userDir = Path.Combine(Path.GetTempPath(), "DeathViewerOffline");
             Directory.CreateDirectory(userDir);
+            // -userpath is a boot arg: it makes the game read its config from this dir.
+            // Point the lobby at our stub and skip the bootup version check there.
             File.WriteAllText(Path.Combine(userDir, "ffxiv.cfg"),
-                $"LobbyHost01 = 127.0.0.1\nLobbyPort01 = {LobbyPort}\n");
+                $"LobbyHost01 = 127.0.0.1\nLobbyPort01 = {LobbyPort}\nSkipBootupVercheck = 1\n");
 
             var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1)
                 .Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
-            var psi = new System.Diagnostics.ProcessStartInfo(exe, $"{args} -userpath=\"{userDir}\"".Trim()) {
+            // Launch through ffxivboot (the game exe alone hits the boot check); boot
+            // understands -userpath and execs the game with the forwarded session args.
+            var gameDir = Path.GetDirectoryName(exe)!;
+            var bootExe = Path.GetFullPath(Path.Combine(gameDir, "..", "boot", "ffxivboot.exe"));
+            var launchExe = File.Exists(bootExe) ? bootExe : exe;
+            var psi = new System.Diagnostics.ProcessStartInfo(launchExe, $"{args} -userpath=\"{userDir}\"".Trim()) {
                 UseShellExecute = true,
-                WorkingDirectory = Path.GetDirectoryName(exe),
+                WorkingDirectory = Path.GetDirectoryName(launchExe),
             };
             System.Diagnostics.Process.Start(psi);
-            DvLog.Info($"offline client launched (userpath={userDir}, lobby=127.0.0.1:{LobbyPort}, replay={(replayPath == null ? "none" : Path.GetFileName(replayPath))})");
+            DvLog.Info($"offline client launched via {launchExe} (userpath={userDir}, lobby=127.0.0.1:{LobbyPort}, replay={(replayPath == null ? "none" : Path.GetFileName(replayPath))})");
             return true;
         } catch (Exception e) {
             DvLog.Error(e, "offline client launch failed");

@@ -126,6 +126,42 @@ public unsafe class ReplayPlayer : IDisposable {
 
     private DateTime lastPlayRequest = DateTime.MinValue;
 
+    // Slot-file staging: the game's dataLoadType=7 load (header+chapters) reads the .dat
+    // from the replay folder slot file, NOT from memory - so for native playback we must
+    // stage our file as slot 000 (backing up the existing one) and restore it afterwards.
+    private string? stagedSlotPath;
+    private string? stagedSlotBackup;
+
+    private void StageSlotFile(string path) {
+        try {
+            var folder = ArrRecorder.ReplayFolder;
+            Directory.CreateDirectory(folder);
+            var slot = Path.Combine(folder, $"FFXIV_{Service.PlayerState.ContentId:X16}_000.dat");
+            if (File.Exists(slot)) {
+                stagedSlotBackup = slot + ".DeathViewerBak";
+                File.Copy(slot, stagedSlotBackup, overwrite: true);
+            }
+            File.Copy(path, slot, overwrite: true);
+            stagedSlotPath = slot;
+            DvLog.Info($"playback: staged {Path.GetFileName(path)} as slot file {slot}");
+        } catch (Exception e) {
+            DvLog.Warn($"playback: slot staging failed: {e.Message}");
+        }
+    }
+
+    public void RestoreSlotFile() {
+        try {
+            if (stagedSlotPath != null && stagedSlotBackup != null && File.Exists(stagedSlotBackup)) {
+                File.Copy(stagedSlotBackup, stagedSlotPath, overwrite: true);
+                DvLog.Info("playback: restored original slot file");
+            }
+        } catch (Exception e) {
+            DvLog.Warn($"playback: slot restore failed: {e.Message}");
+        }
+        stagedSlotPath = null;
+        stagedSlotBackup = null;
+    }
+
     // Raw function pointers into ffxiv_dx11.exe for gate instrumentation (build 14363655,
     // RVAs from Ghidra decomp of requestPlayback @ 0x849E80 / inner begin @ 0x8497a0).
     private static nint ImageBase => System.Diagnostics.Process.GetCurrentProcess().MainModule!.BaseAddress;
@@ -333,6 +369,10 @@ public unsafe class ReplayPlayer : IDisposable {
                 return false;
             }
 
+            // The game loads header/chapters from the on-disk slot file during playback
+            // (dataLoadType=7) - stage our file as slot 000 so it reads THIS replay.
+            StageSlotFile(path);
+
             UnloadReplay();
             loadedReplay = replay;
             selectedPath = path;
@@ -457,6 +497,7 @@ public unsafe class ReplayPlayer : IDisposable {
                     module->initZonePacket.contentFinderCondition = savedCfc;
                     module->dataLoadType = savedLoadType;
                     RestoreConditions(condFlags, savedFlags);
+                    RestoreSlotFile();
                 }
             }
 

@@ -234,6 +234,8 @@ public sealed class Plugin : IDalamudPlugin {
             Service.ChatGui.Print("[DeathViewer] Replay playback started - party camera panel opened (/dv party).");
         }
 
+        if (wasInPlayback && !inPlayback)
+            ReplayPlayer.RestoreSlotFile();
         wasInPlayback = inPlayback;
     }
 
