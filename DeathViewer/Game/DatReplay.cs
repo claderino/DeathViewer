@@ -11,14 +11,24 @@ public sealed class DatActor {
     public float X, Y, Z;
     public uint SpawnMs;
     public uint? DeathMs;
-    /// <summary>BNpcName row id for NPC spawns (u32 @+0xC of the 0x012C payload); 0 for players.</summary>
+    /// <summary>BNpcName row id for NPC spawns (u32 @+0x44 = CommonSpawnData+0x34 of the 0x012C payload); 0 for players.</summary>
     public uint NameId;
-    /// <summary>Raw model field of an NPC spawn (u32 @+0x8 of 0x012C); 0 for players.</summary>
-    public uint ModelField;
-    /// <summary>ClassJob id (u8 @+0x1A of the 0x00D1 payload); 0 for NPCs.</summary>
+    /// <summary>BNpcBase row id for NPC spawns (u32 @+0x40 = CommonSpawnData+0x30 of 0x012C); 0 for players.</summary>
+    public uint BaseId;
+    /// <summary>ModelChara row id for NPC spawns (u16 @+0x70 = CommonSpawnData+0x60 of 0x012C); 0 for players.</summary>
+    public ushort ModelCharaRow;
+    /// <summary>ClassJob id (u8 @+0x97 = CommonSpawnData+0x77 of the 0x00D1 payload); 0 for NPCs.</summary>
     public byte Job;
-    /// <summary>Level (u8 @+0x1B of the 0x00D1 payload).</summary>
+    /// <summary>Level (u8 @+0x96 = CommonSpawnData+0x76 of the 0x00D1 payload).</summary>
     public byte Level;
+    /// <summary>CustomizeData.Race (u8 @+0x272 of the 0x00D1 payload); 0 for NPCs.</summary>
+    public byte Race;
+    /// <summary>CustomizeData.Sex (u8 @+0x273); 0 for NPCs.</summary>
+    public byte Sex;
+    /// <summary>CustomizeData.Tribe (u8 @+0x276); 0 for NPCs.</summary>
+    public byte Tribe;
+    /// <summary>Heading in radians (u16 @+0x82 = CommonSpawnData+0x62 of 0x00D1 / u16 @+0x72 of 0x012C, 1/65536 turns).</summary>
+    public float Heading;
 }
 
 /// <summary>An ActorControl (0x03A3) or status (0x0175) event from the replay.</summary>
@@ -61,14 +71,20 @@ public sealed class DatReplay {
     public const ushort OpActionEffect = 0x034A; // S2C ActionEffect (single target) - verified on real .dat: caster=u32@0, actionId=u16@12, dmg=u32@48, segment oid=target
     public const ushort ActorControlDeath = 0x6;
 
-    // Spawn packet payload offsets (identified from real .dat captures on build 14363655).
-    private const int PlayerSpawnPosOff = 0x210;
-    private const int PlayerSpawnNameOff = 0x252;
-    private const int NpcSpawnPosOff = 0x200;
-    private const int NpcSpawnNameIdOff = 0x0C;
-    private const int NpcSpawnModelOff = 0x08;
-    private const int PlayerSpawnJobOff = 0x1A;
-    private const int PlayerSpawnLevelOff = 0x1B;
+    // Spawn packet payload offsets (SpawnPlayerPacket/SpawnNpcPacket with CommonSpawnData at
+    // +0x20 / +0x10 respectively; verified against FFXIVClientStructs and real .dat captures
+    // on build 14363655).
+    private const int PlayerSpawnPosOff = 0x210;   // Common+0x1F0
+    private const int PlayerSpawnNameOff = 0x252;  // Common+0x232
+    private const int PlayerSpawnCustomizeOff = 0x272; // Common+0x252
+    private const int PlayerSpawnJobOff = 0x97;    // Common+0x77
+    private const int PlayerSpawnLevelOff = 0x96;  // Common+0x76
+    private const int PlayerSpawnHeadingOff = 0x82; // Common+0x62
+    private const int NpcSpawnPosOff = 0x200;      // Common+0x1F0
+    private const int NpcSpawnBaseIdOff = 0x40;    // Common+0x30
+    private const int NpcSpawnNameIdOff = 0x44;    // Common+0x34
+    private const int NpcSpawnModelCharaOff = 0x70; // Common+0x60
+    private const int NpcSpawnHeadingOff = 0x72;   // Common+0x62
 
     // FFXIVReplay file layout: sizeof(Header)=0x68, ChapterArray = 4 + 64*0xC = 0x304.
     private const int DataOffset = 0x68 + 0x304;
@@ -130,7 +146,15 @@ public sealed class DatReplay {
                             SpawnMs = ms,
                             Job = len > PlayerSpawnLevelOff ? bytes[data + PlayerSpawnJobOff] : (byte)0,
                             Level = len > PlayerSpawnLevelOff ? bytes[data + PlayerSpawnLevelOff] : (byte)0,
+                            Heading = len > PlayerSpawnHeadingOff + 1
+                                ? BitConverter.ToUInt16(bytes, data + PlayerSpawnHeadingOff) * (MathF.PI * 2f / 65536f)
+                                : 0f,
                         };
+                        if (len >= PlayerSpawnCustomizeOff + 26) {
+                            a.Race = bytes[data + PlayerSpawnCustomizeOff];
+                            a.Sex = bytes[data + PlayerSpawnCustomizeOff + 1];
+                            a.Tribe = bytes[data + PlayerSpawnCustomizeOff + 4];
+                        }
                         actors[oid] = a;
                         break;
                     }
@@ -143,8 +167,12 @@ public sealed class DatReplay {
                             Y = BitConverter.ToSingle(bytes, data + NpcSpawnPosOff + 4),
                             Z = BitConverter.ToSingle(bytes, data + NpcSpawnPosOff + 8),
                             SpawnMs = ms,
+                            BaseId = len >= NpcSpawnBaseIdOff + 4 ? BitConverter.ToUInt32(bytes, data + NpcSpawnBaseIdOff) : 0u,
                             NameId = len >= NpcSpawnNameIdOff + 4 ? BitConverter.ToUInt32(bytes, data + NpcSpawnNameIdOff) : 0u,
-                            ModelField = len >= NpcSpawnModelOff + 4 ? BitConverter.ToUInt32(bytes, data + NpcSpawnModelOff) : 0u,
+                            ModelCharaRow = len >= NpcSpawnModelCharaOff + 2 ? BitConverter.ToUInt16(bytes, data + NpcSpawnModelCharaOff) : (ushort)0,
+                            Heading = len > NpcSpawnHeadingOff + 1
+                                ? BitConverter.ToUInt16(bytes, data + NpcSpawnHeadingOff) * (MathF.PI * 2f / 65536f)
+                                : 0f,
                         };
                         actors[oid] = a;
                         break;
@@ -203,8 +231,10 @@ public sealed class DatReplay {
                         break;
                     }
 
-                    // PositionUpdate: u16 x,y,z @+6,+8,+10 with world = v/32.768 - 1000
-                    // (decoded from real captures; heading u16 @+4 in 1/65536 turns).
+                    // PositionUpdate: heading u16 @+4 (1/65536 turns), then u16 x,y,z @+6,+8,+10
+                    // with world = raw / 32.768 - 1000 (verified against PlayerSpawn positions in
+                    // real captures: raw 0x468b -> -448.84 matches spawn X=-448.86).
+                    // FFXIV world axes: X/Y are the ground plane, Z is height.
                     case OpPositionUpdate when len >= 16: {
                         if (!replay.Tracks.TryGetValue(oid, out var track)) {
                             track = new List<DatPosSample>();
@@ -212,9 +242,9 @@ public sealed class DatReplay {
                         }
                         track.Add(new DatPosSample {
                             Ms = ms,
-                            X = BitConverter.ToUInt16(bytes, data + 6) / 32768f - 1000f,
-                            Y = BitConverter.ToUInt16(bytes, data + 8) / 32768f - 1000f,
-                            Z = BitConverter.ToUInt16(bytes, data + 10) / 32768f - 1000f,
+                            X = BitConverter.ToUInt16(bytes, data + 6) / 32.768f - 1000f,
+                            Y = BitConverter.ToUInt16(bytes, data + 8) / 32.768f - 1000f,
+                            Z = BitConverter.ToUInt16(bytes, data + 10) / 32.768f - 1000f,
                             Rot = BitConverter.ToUInt16(bytes, data + 4) * (MathF.PI * 2f / 65536f),
                         });
                         break;
