@@ -172,6 +172,7 @@ public unsafe class ReplayPlayer : IDisposable {
     private delegate int CurrentBuildDelegate(nint module);                               // 0x850460
     private delegate void BeginPlaybackDelegate(nint module, byte param2);                // 0x84E570
     private delegate void OpenReplayUiDelegate(nint a, nint b, nint c, nint d, nint e);   // 0xB367D0
+    private delegate void AgentCallDelegate(nint agentTable, int agentId, int arg);       // 0xE17280
 
     /// <summary>
     /// Drives the success path of requestPlayback directly, skipping its guard gates:
@@ -191,6 +192,10 @@ public unsafe class ReplayPlayer : IDisposable {
             module->currentReplaySlot = 0;
             var begin = Marshal.GetDelegateForFunctionPointer<BeginPlaybackDelegate>(ImageBase + 0x84E570);
             begin(modulePtr, 1);
+            // parity with requestPlayback's success path (exe+0x849E80): notify the
+            // replay-menu agent (0x56) and open the replay UI before the update loop runs
+            var agentCall = Marshal.GetDelegateForFunctionPointer<AgentCallDelegate>(ImageBase + 0xE17280);
+            agentCall(ImageBase + 0x2AFD8F0, 0x56, 1);
             var openUi = Marshal.GetDelegateForFunctionPointer<OpenReplayUiDelegate>(ImageBase + 0xB367D0);
             openUi(0x7bc, 0, 0, 0, 0);
             // beginPlayback only arms the reader (dataLoadType=7); the actual header/chapters
@@ -372,6 +377,7 @@ public unsafe class ReplayPlayer : IDisposable {
             // The game loads header/chapters from the on-disk slot file during playback
             // (dataLoadType=7) - stage our file as slot 000 so it reads THIS replay.
             StageSlotFile(path);
+            weInitiated = true;
 
             UnloadReplay();
             loadedReplay = replay;
@@ -530,10 +536,14 @@ public unsafe class ReplayPlayer : IDisposable {
         return ret;
     }
 
+    // True while a playback WE started via Play() is active - the 931 detour only
+    // swaps the in-memory replay then, so vanilla menu playback is untouched.
+    private bool weInitiated;
+
     private void ReceiveActorControlPacketDetour(ContentsReplayModule* module, uint gameObjectId, nint packet) {
         ContentsReplayModule.receiveActorControlPacket.Original(module, gameObjectId, packet);
         try {
-            if (*(ushort*)packet != 931)
+            if (!weInitiated || *(ushort*)packet != 931)
                 return;
             if (*(Bool*)(packet + 4))
                 LoadReplay(selectedPath ?? Path.Combine(ArrRecorder.ReplayFolder, $"FFXIV_{Service.PlayerState.ContentId:X16}_{module->currentReplaySlot:D3}.dat"));
@@ -548,6 +558,9 @@ public unsafe class ReplayPlayer : IDisposable {
         getSegmentHook?.Enable();
         ContentsReplayModule.playbackUpdate.Original(module);
         getSegmentHook?.Disable();
+
+        if (weInitiated && !module->InPlayback)
+            weInitiated = false; // playback ended - stop swapping replays in the 931 detour
 
         if (!module->InPlayback || loadedReplay == null)
             return;
@@ -564,8 +577,10 @@ public unsafe class ReplayPlayer : IDisposable {
         if (module->chapters.length > 0 && module->chapters[0] != null && module->chapters[0]->type == 1)
             module->chapters[0]->type = 5;
 
-        module->dataLoadType = 0;
-        module->dataOffset = 0;
+        // NOTE: do NOT reset dataLoadType/dataOffset here. The game's own
+        // receiveActorControlPacket (931) / writePacket drive dataLoadType 0->7->...
+        // to load the staged slot file from disk; zeroing it every frame starves
+        // that state machine and the replay hangs on the loading screen.
     }
 
     private FFXIVReplay.DataSegment* GetReplayDataSegmentDetour(ContentsReplayModule* module) {

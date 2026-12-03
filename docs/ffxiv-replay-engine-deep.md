@@ -105,3 +105,24 @@ and the content id as key (byte +0x31), the sheet-0x1DC content row (byte +0x7c)
 currentBuild — with pointer sanity checks before any deref (the earlier crash was a bad
 deref of `DAT_14290de90` in the report itself, now guarded). Then requestPlayback pass 1/2,
 plus an adaptive pass 3 with the content id as the 0x5D2 key if the territory key failed.
+
+## Playback start flow (verified in decomp, fixes the infinite-loading blackscreen)
+
+- `requestPlayback` (0x849E80) gates → `innerBegin` (0x8497A0) → on success calls
+  `agentCall(0x56, 1)` (0xE17280), sets `controls |= 1`, stores the slot, and calls
+  `openReplayUI(0x7bc)` (0xB367D0). It does NOT call `beginPlayback` itself.
+- `beginPlayback` (0x84E570, called with param2=1) requires `controls & 1`; it clears bit 1,
+  sets `controls = (controls & 0x72) | 4`, resets the replay state, pokes the UI module
+  (`0xB8A5B0(ui, 0x37, 1)`), and if `dataLoadType == 0` sets **`dataLoadType = 7`** with
+  `dataOffset = 0x36C` — arming a load of header+chapters **from the on-disk slot file**
+  (`replay/FFXIV_<cid:X16>_<slot:D3>.dat`).
+- The `dataLoadType` state machine (0→7→…) is driven inside
+  `receiveActorControlPacket` (0x84B6E0, opcode 931 begins the load, 932 = 0x3A4 ends via
+  0x84E7D0) and `writePacket` (0x84D6B0). **Zeroing `dataLoadType`/`dataOffset` from a
+  per-frame hook starves this state machine and the replay hangs on the loading screen** —
+  that was the blackscreen root cause on top of the missing slot staging. DeathViewer's
+  `PlaybackUpdate` detour therefore no longer touches those fields, and the 931 detour only
+  swaps the in-memory replay while a DeathViewer-initiated playback is active.
+- `playbackUpdate` (0x850A80) calls `0x849FA0`, which when `controls & 7 == 4` sets bit 2
+  and opens UI `0x7BD` (the replay loading screen), then feeds replay segments through
+  `0x84EBA0` (injected as if they came from the server — no real zone server needed).
