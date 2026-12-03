@@ -59,6 +59,7 @@ public unsafe class ArrRecorder : IDisposable {
             ContentsReplayModule.onZoneInPacket.CreateHook(OnZoneInPacketDetour);
             zoneInHook = ContentsReplayModule.onZoneInPacket.Hook;
             zoneInHook?.Enable();
+            Service.Framework.Update += OnFrameworkUpdate;
             DvLog.Info("packet replay (.dat) recording hook installed (activates only when the in-game Contents Replay setting is ON).");
 
             // The user asked for .dat recording via the config - turn the game setting on
@@ -177,6 +178,12 @@ public unsafe class ArrRecorder : IDisposable {
     private uint lastKickLogTerritory;
     private uint attemptedKickTerritory;
 
+    // Deferred restart after a flush: EndRecording's file save is processed asynchronously
+    // by the game (dataLoadType=5); restarting immediately can truncate the .dat being
+    // written. We wait until the save is done (or a deadline passes) on the framework tick.
+    private uint pendingRestartContent;
+    private DateTime pendingRestartDeadline;
+
     /// <summary>Flushes the in-progress .dat now by calling the game's EndRecording (the same thing the game does at duty end) - the buffered packets are written to the replay folder immediately.</summary>
     public unsafe void FlushRecording(bool restart = true) {
         try {
@@ -192,9 +199,10 @@ public unsafe class ArrRecorder : IDisposable {
             module->EndRecording();
             DvLog.Info($"flush: after EndRecording status=0x{module->status:X2} IsRecording={module->IsRecording}");
 
-            // Restart immediately so the rest of the duty keeps being captured, like the
-            // rolling video buffer does (each death produces its own .dat clip). When the
-            // user explicitly stops recording, don't restart - just save what we have.
+            // Restart so the rest of the duty keeps being captured, like the rolling video
+            // buffer does (each death produces its own .dat clip) - but DEFERRED until the
+            // asynchronous save has finished, otherwise the new recording truncates the
+            // .dat mid-write. When the user explicitly stops recording, don't restart.
             if (!restart) {
                 DvLog.Info("flush: not restarting (explicit stop)");
                 return;
@@ -203,13 +211,36 @@ public unsafe class ArrRecorder : IDisposable {
             var id = module->initZonePacket.contentFinderCondition;
             var cfc = id != 0 ? Service.DataManager.GetExcelSheet<ContentFinderCondition>().GetRowOrDefault(id) : null;
             if (id != 0 && cfc != null && WhitelistedContentTypes.Contains(cfc.Value.ContentType.RowId)) {
-                DvLog.Info("flush: restarting .dat recording for the rest of the duty");
-                StartRecording(module, id);
+                pendingRestartContent = id;
+                pendingRestartDeadline = DateTime.UtcNow.AddSeconds(5);
+                DvLog.Info($"flush: restart of .dat recording deferred until the save completes (content={id})");
             } else {
                 DvLog.Info($"flush: not restarting (content={id})");
             }
         } catch (Exception e) {
             DvLog.Error(e, "flush failed");
+        }
+    }
+
+    // Runs the deferred post-flush restart once the game's asynchronous save is done
+    // (IsRecording false and dataLoadType back to 0), or after the deadline as a fallback.
+    private unsafe void OnFrameworkUpdate(Dalamud.Plugin.Services.IFramework framework) {
+        if (pendingRestartContent == 0)
+            return;
+        var module = Common.ContentsReplayModule;
+        if (!Common.IsValid(module) || module == null) {
+            pendingRestartContent = 0;
+            return;
+        }
+        var saveDone = !module->IsRecording && module->dataLoadType == 0;
+        if (saveDone || DateTime.UtcNow >= pendingRestartDeadline) {
+            var id = pendingRestartContent;
+            pendingRestartContent = 0;
+            if (saveDone)
+                DvLog.Info($"flush: save complete, restarting .dat recording for the rest of the duty (content={id})");
+            else
+                DvLog.Warn($"flush: restart deadline hit before save completed (content={id}) - restarting anyway");
+            StartRecording(module, id);
         }
     }
 
@@ -263,6 +294,7 @@ public unsafe class ArrRecorder : IDisposable {
 
     public void Dispose() {
         try {
+            Service.Framework.Update -= OnFrameworkUpdate;
             zoneInHook?.Dispose();
         } catch {
             // ignored

@@ -581,7 +581,15 @@ public unsafe class ReplayPlayer : IDisposable {
             using var fs = File.OpenRead(path);
             var ptr = Marshal.AllocHGlobal((int)fs.Length);
             _ = fs.Read(new Span<byte>((void*)ptr, (int)fs.Length));
-            return (FFXIVReplay*)ptr;
+            var replay = (FFXIVReplay*)ptr;
+            // Clamp the header's replayLength to the bytes actually present: a truncated
+            // file (flushed mid-duty) would otherwise make GetDataSegment read past the buffer.
+            if (replay->header.IsValid) {
+                var dataLen = (int)fs.Length - 0x36C;
+                if (replay->header.replayLength > dataLen)
+                    replay->header.replayLength = Math.Max(0, dataLen);
+            }
+            return replay;
         } catch (Exception e) {
             DvLog.Error(e, $"DeathViewer: failed to read replay {path}");
             return null;

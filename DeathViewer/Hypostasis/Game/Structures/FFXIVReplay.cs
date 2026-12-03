@@ -123,5 +123,20 @@ public unsafe partial struct FFXIVReplay
         }
     }
 
-    public DataSegment* GetDataSegment(uint offset) => offset < header.replayLength ? (DataSegment*)(Data + offset) : null;
+    // Bounds-checked segment read: a truncated .dat (e.g. flushed mid-duty) can have
+    // replayLength or a segment straddling the end of the buffer - returning a partial
+    // segment makes the game read garbage opcode/length and hang or crash. Never hand out
+    // a segment that isn't fully inside the data section.
+    public unsafe DataSegment* GetDataSegment(uint offset) {
+        var len = header.replayLength;
+        if (len < 0 || offset >= (uint)len)
+            return null;
+        var seg = (DataSegment*)(Data + offset);
+        if (offset + (uint)sizeof(DataSegment) > (uint)len)
+            return null;
+        var total = (uint)sizeof(DataSegment) + seg->dataLength;
+        if (seg->dataLength > 0x8000 || offset + total > (uint)len)
+            return null;
+        return seg;
+    }
 }
