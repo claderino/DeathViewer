@@ -129,19 +129,17 @@ public unsafe class ReplayPlayer : IDisposable {
 
     private static string GateReport(nint modulePtr, ushort territory, ushort contentId) {
         try {
-            // DAT_14290de90 is a global holding a base pointer; the lookup arg is *(base + 0x2b40).
-            // Validate both pointers are inside the game module before dereferencing - a bad
-            // deref here crashes the whole game (C0000005 inside ExdModule.GetRowBySheetIndexAndRowId).
-            var modBase = ImageBase;
-            var modSize = System.Diagnostics.Process.GetCurrentProcess().MainModule!.ModuleMemorySize;
-            bool Sane(nint p) => p >= modBase && p < modBase + modSize;
-            var root = Marshal.ReadIntPtr(modBase + 0x290de90);
-            if (!Sane(root))
-                return $"gate report unavailable: DAT_14290de90 root 0x{root:X} outside module";
-            var globalPlus = Marshal.ReadIntPtr(root + 0x2b40);
+            // DAT_14290de90 holds the ContentsReplayModule heap pointer (== module param);
+            // the lookup arg is *(module + 0x2b40). Heap pointers are valid - only reject
+            // null/unaligned/absurd values (a bad deref here crashes the game with C0000005
+            // inside ExdModule.GetRowBySheetIndexAndRowId).
+            bool Sane(nint p) => p != 0 && (p & 0xF) == 0 && p < 0x0000_8000_0000_0000L;
+            if (!Sane(modulePtr))
+                return "gate report unavailable: bad module pointer";
+            var globalPlus = Marshal.ReadIntPtr(modulePtr + 0x2b40);
             if (!Sane(globalPlus))
-                return $"gate report unavailable: root+0x2b40 -> 0x{globalPlus:X} outside module";
-            var cl = Marshal.GetDelegateForFunctionPointer<ContentLookupDelegate>(modBase + 0x5F54B0);
+                return $"gate report unavailable: module+0x2b40 -> 0x{globalPlus:X} not sane";
+            var cl = Marshal.GetDelegateForFunctionPointer<ContentLookupDelegate>(ImageBase + 0x5F54B0);
             string LookupDesc(uint key) {
                 var r = cl(globalPlus, 0x5e, key);
                 if (r == 0)
@@ -197,28 +195,28 @@ public unsafe class ReplayPlayer : IDisposable {
             }
 
             var gameDir = Path.GetDirectoryName(exe)!;
-            // Launch the game exe directly with the current session's command line forwarded
-            // (this is how the launcher itself starts the game after boot). ffxivboot.exe
-            // without boot args opens the launcher window instead of the game, so it is only
-            // a fallback.
+            // ffxiv_dx11.exe refuses direct launches ("Unable to launch application. Launch
+            // using the ffxivboot.exe file") - that check fires when the game exe is started
+            // without boot. So the supported path is ffxivboot.exe WITH the session args
+            // forwarded (boot then execs the game). boot with NO args opens the launcher
+            // window instead, which is what happened before.
             var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1)
                 .Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
             var bootExe = Path.GetFullPath(Path.Combine(gameDir, "..", "boot", "ffxivboot.exe"));
-            if (!string.IsNullOrEmpty(args)) {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, args) {
-                    UseShellExecute = true,
-                    WorkingDirectory = gameDir,
-                });
-                DvLog.Info($"launched second client via {exe} with the current session args");
-            } else if (File.Exists(bootExe)) {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(bootExe) {
+            if (File.Exists(bootExe)) {
+                var psi = new System.Diagnostics.ProcessStartInfo(bootExe, args) {
                     UseShellExecute = true,
                     WorkingDirectory = Path.GetDirectoryName(bootExe),
-                });
-                DvLog.Info($"launched second client via {bootExe}");
+                };
+                System.Diagnostics.Process.Start(psi);
+                DvLog.Info($"launched second client via {bootExe} args='{args}'");
             } else {
-                Service.ChatGui.PrintError("[DeathViewer] Could not launch a second client - start ffxiv_dx11.exe manually; the replay is staged as slot 1.");
-                return false;
+                var psi = new System.Diagnostics.ProcessStartInfo(exe, args) {
+                    UseShellExecute = true,
+                    WorkingDirectory = gameDir,
+                };
+                System.Diagnostics.Process.Start(psi);
+                DvLog.Info($"launched second client via {exe} args='{args}' (boot exe missing - may hit the boot check)");
             }
 
             Service.ChatGui.Print("[DeathViewer] Second game client launched with the replay staged as slot 1 - log in there and open Main Menu -> Duty Replay. (Your current slot-1 replay was backed up to .DeathViewerBak)");
