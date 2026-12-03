@@ -126,6 +126,36 @@ public unsafe class ReplayPlayer : IDisposable {
     private delegate nint GetUiModuleDelegate();                                          // 0xB7A9B0
     private delegate byte UiIdleDelegate(nint ui);                                        // 0xB86BB0
     private delegate int CurrentBuildDelegate(nint module);                               // 0x850460
+    private delegate void BeginPlaybackDelegate(nint module, byte param2);                // 0x84E570
+    private delegate void OpenReplayUiDelegate(nint a, nint b, nint c, nint d, nint e);   // 0xB367D0
+
+    /// <summary>
+    /// Drives the success path of requestPlayback directly, skipping its guard gates:
+    /// beginPlayback (0x84E570) only requires controls bit1 set and status bit4 clear;
+    /// it then sets the in-playback bit, arms the segment reader and sets dataLoadType=7.
+    /// We call it with param2=1 because param2=0 takes an early-return path.
+    /// </summary>
+    private static unsafe bool PlayDirect() {
+        var module = Common.ContentsReplayModule;
+        if (module == null)
+            return false;
+        try {
+            var modulePtr = (nint)module;
+            module->status &= 0xFB;        // clear "saving packets"
+            module->dataLoadType = 0;
+            module->playbackControls = (byte)((module->playbackControls & ~1) | 1); // waiting-to-enter
+            module->currentReplaySlot = 0;
+            var begin = Marshal.GetDelegateForFunctionPointer<BeginPlaybackDelegate>(ImageBase + 0x84E570);
+            begin(modulePtr, 1);
+            var openUi = Marshal.GetDelegateForFunctionPointer<OpenReplayUiDelegate>(ImageBase + 0xB367D0);
+            openUi(0x7bc, 0, 0, 0, 0);
+            DvLog.Info($"playback: DIRECT beginPlayback done, controls=0x{module->playbackControls:X2} InPlayback={module->InPlayback}");
+            return module->InPlayback;
+        } catch (Exception e) {
+            DvLog.Warn($"playback: direct beginPlayback failed: {e.Message}");
+            return false;
+        }
+    }
 
     private static string GateReport(nint modulePtr, ushort territory, ushort contentId) {
         try {
@@ -376,6 +406,11 @@ public unsafe class ReplayPlayer : IDisposable {
                     } catch { }
                 }
             }
+
+            // Final fallback: drive beginPlayback directly, skipping requestPlayback's gates
+            // (the header is already swapped into slot 0 at this point).
+            if (!module->InPlayback)
+                PlayDirect();
 
             if (!module->InPlayback) {
                 // refused - restore everything we touched
