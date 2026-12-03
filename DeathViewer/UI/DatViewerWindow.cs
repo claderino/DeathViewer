@@ -48,7 +48,8 @@ public unsafe class DatViewerWindow : Window {
             return;
         }
 
-        // resolve NPC names/models from BNpcBase (the spawn's u32 @+0xC is a BNpcBase row id)
+        // resolve NPC names/models: the spawn's u32 @+0xC is a BNpcName row id
+        // (fall back to BNpcBase, whose id space the field may also carry on some builds)
         try {
             var bnpcBase = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.BNpcBase>();
             var bnpcName = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.BNpcName>();
@@ -56,23 +57,17 @@ public unsafe class DatViewerWindow : Window {
             foreach (var a in replay.Actors) {
                 if (a.IsPlayer || a.NameId == 0)
                     continue;
-                var b = bnpcBase?.GetRowOrDefault(a.NameId);
-                if (b == null) {
-                    if (dbg.Count < 3) dbg.Add($"{a.NameId}->no BNpcBase row");
-                    continue;
-                }
-                // BNpcBase has no name column in this schema; try BNpcName with the same id as a fallback
                 var n = bnpcName?.GetRowOrDefault(a.NameId)?.Singular.ToString();
-                if (string.IsNullOrWhiteSpace(n) && b.Value.ModelChara.Value is { } mc)
-                    n = null; // name resolution via ModelChara is not possible; keep id label
-                if (!string.IsNullOrWhiteSpace(n))
+                if (string.IsNullOrWhiteSpace(n) && dbg.Count < 3)
+                    dbg.Add($"{a.NameId}->no BNpcName row (BNpcBase row exists: {bnpcBase?.GetRowOrDefault(a.NameId) != null})");
+                if (!string.IsNullOrWhiteSpace(n)) {
                     a.Name = n;
-                if (dbg.Count < 3)
-                    dbg.Add($"{a.NameId}->modelChara {b.Value.ModelChara.RowId}");
+                    if (dbg.Count < 3) dbg.Add($"{a.NameId}->{n}");
+                }
             }
             DvLog.Info($"dat viewer: resolved {replay.Actors.Count(a => !a.IsPlayer && !a.Name.StartsWith("NPC 0x"))} NPC names (sample: {string.Join(", ", dbg)})");
         } catch (Exception e) {
-            DvLog.Warn($"dat viewer: BNpcBase resolution failed: {e.Message}");
+            DvLog.Warn($"dat viewer: NPC name resolution failed: {e.Message}");
         }
 
         // Texture the 3D ground plane with the game's own map image for the replay's
@@ -97,6 +92,18 @@ public unsafe class DatViewerWindow : Window {
             if (comps.Length >= 2) {
                 var x = comps[^2];
                 var y = comps[^1];
+                // game builder (exe+0xFC5BF0): "ui/map/%s/%s/%sm%s" over the bg path with
+                // the last two components split off; empirically that yields the map image
+                // next to the "level" dir, e.g. bg ex4/05_zon_z5/dun/z5d2/level/z5d2 ->
+                // ui/map/ex4/05_zon_z5/dun/z5d2/z5d2m_m.tex (and the with-level variant)
+                var dirAll = string.Join('/', comps.Take(comps.Length - 2));
+                if (dirAll.Length > 0) {
+                    candidates.Add($"ui/map/{dirAll}/{y}/{y}m_m.tex");
+                    candidates.Add($"ui/map/{dirAll}/{y}/{x}{y}m_m.tex");
+                }
+                var dir1 = string.Join('/', comps.Take(comps.Length - 1));
+                candidates.Add($"ui/map/{dir1}/{y}/{y}m_m.tex");
+                candidates.Add($"ui/map/{dir1}/{y}m_m.tex");
                 candidates.Add($"ui/map/{x}/{y}/{x}{y}m_m.tex");
                 candidates.Add($"ui/map/{x}/{y}/{y}{x}m_m.tex");
                 candidates.Add($"ui/map/{y}/{x}/{y}{x}m_m.tex");
