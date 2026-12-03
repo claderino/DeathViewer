@@ -132,6 +132,9 @@ public sealed class Plugin : IDalamudPlugin {
             Config.Save();
             Engine.Stop();
             DvLog.Info("recording stopped");
+            // also end + flush the in-progress .dat so it is saved now, not at duty end
+            if (Config.RecordPacketReplay && !ArrRecorder.ArrLoaded)
+                ArrRecorder.FlushRecording();
         } else {
             Config.RecordingEnabled = true;
             Config.Save();
