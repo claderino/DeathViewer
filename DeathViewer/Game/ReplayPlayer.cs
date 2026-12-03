@@ -133,7 +133,7 @@ public unsafe class ReplayPlayer : IDisposable {
             // the lookup arg is *(module + 0x2b40). Heap pointers are valid - only reject
             // null/unaligned/absurd values (a bad deref here crashes the game with C0000005
             // inside ExdModule.GetRowBySheetIndexAndRowId).
-            bool Sane(nint p) => p != 0 && (p & 0xF) == 0 && p < 0x0000_8000_0000_0000L;
+            bool Sane(nint p) => p > 0x10000 && p < 0x0000_7FFF_FFFF_FFFFL;
             if (!Sane(modulePtr))
                 return "gate report unavailable: bad module pointer";
             var globalPlus = Marshal.ReadIntPtr(modulePtr + 0x2b40);
@@ -330,6 +330,51 @@ public unsafe class ReplayPlayer : IDisposable {
                 DvLog.Info($"playback: requestPlayback pass 3 (content-as-key) -> {ret}, InPlayback={module->InPlayback}");
                 if (!ret)
                     module->initZonePacket.territoryType = (ushort)territoryId;
+            }
+
+            // Maximal pass: also zero the uiIdle blocker fields (ui module +0x3f78/+0x3f88/+0x4508
+            // and global DAT_1428c66b8, per the decompiled uiIdle @ 0xB86BB0) and clear ALL
+            // playbackControls bits for the duration of the call. Everything is restored after.
+            if (!ret) {
+                nint ui = 0;
+                nint[] savedUi = { 0, 0, 0 };
+                nint savedGlobal = 0;
+                byte savedControlsAll = 0;
+                try {
+                    ui = Marshal.GetDelegateForFunctionPointer<GetUiModuleDelegate>(ImageBase + 0xB7A9B0)();
+                    if (ui != 0) {
+                        savedUi[0] = Marshal.ReadIntPtr(ui + 0x3f78);
+                        savedUi[1] = Marshal.ReadIntPtr(ui + 0x3f88);
+                        savedUi[2] = Marshal.ReadIntPtr(ui + 0x4508);
+                        Marshal.WriteIntPtr(ui + 0x3f78, 0);
+                        Marshal.WriteIntPtr(ui + 0x3f88, 0);
+                        Marshal.WriteIntPtr(ui + 0x4508, 0);
+                    }
+                    var g = ImageBase + 0x28c66b8;
+                    savedGlobal = Marshal.ReadIntPtr(g);
+                    Marshal.WriteIntPtr(g, 0);
+                    savedControlsAll = module->playbackControls;
+                    module->playbackControls = 0;
+                    if (selectedHeader.contentID != territoryId)
+                        module->initZonePacket.territoryType = selectedHeader.contentID;
+                    DvLog.Info($"playback: gates maximal: {GateReport((nint)module, module->initZonePacket.territoryType, selectedHeader.contentID)}");
+                    ret = ContentsReplayModule.requestPlayback.Invoke(module, 0);
+                    DvLog.Info($"playback: requestPlayback pass 4 (maximal) -> {ret}, InPlayback={module->InPlayback}");
+                } catch (Exception e) {
+                    DvLog.Warn($"playback: maximal pass failed: {e.Message}");
+                } finally {
+                    try {
+                        if (ui != 0) {
+                            Marshal.WriteIntPtr(ui + 0x3f78, savedUi[0]);
+                            Marshal.WriteIntPtr(ui + 0x3f88, savedUi[1]);
+                            Marshal.WriteIntPtr(ui + 0x4508, savedUi[2]);
+                        }
+                        Marshal.WriteIntPtr(ImageBase + 0x28c66b8, savedGlobal);
+                        module->playbackControls = savedControlsAll;
+                        if (!ret && selectedHeader.contentID != territoryId)
+                            module->initZonePacket.territoryType = (ushort)territoryId;
+                    } catch { }
+                }
             }
 
             if (!module->InPlayback) {
