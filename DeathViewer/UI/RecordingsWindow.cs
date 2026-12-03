@@ -103,32 +103,43 @@ public class RecordingsWindow : Window {
             OpenArrFolder();
     }
 
+    private string datFilter = "";
+
     private void DrawDatSection(string dir) {
         ImGui.Text("Packet replays (.dat):");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(180);
+        ImGui.InputTextWithHint("##datfilter", "filter…", ref datFilter, 64);
         string[] dats;
         try {
             dats = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.dat").OrderByDescending(File.GetLastWriteTime).ToArray() : [];
         } catch {
             dats = [];
         }
+        if (!string.IsNullOrWhiteSpace(datFilter))
+            dats = dats.Where(f => Path.GetFileName(f).Contains(datFilter, StringComparison.OrdinalIgnoreCase)).ToArray();
 
         if (dats.Length == 0) {
             ImGui.TextDisabled("None yet - they appear here after a duty ends.");
             return;
         }
 
-        foreach (var f in dats.Take(20)) {
+        // full scrollable list (no 20-item cap) so any older .dat can be replayed
+        ImGui.BeginChild("##datlist", new System.Numerics.Vector2(0, Math.Min(320, 24 * Math.Min(dats.Length, 12) + 8)), true);
+        foreach (var f in dats) {
             ImGui.Text(Path.GetFileName(f));
             ImGui.SameLine();
             if (ImGui.Button($"▶ Play##{f}"))
                 plugin.ReplayPlayer.Play(f);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Play natively in this client (works from the overworld/inn)");
             ImGui.SameLine();
             if (ImGui.Button($"👁 View##{f}"))
                 plugin.DatViewerWindow.Open(f);
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("Open the lightweight in-plugin .dat viewer (top-down replay, no login/zone change needed)");
             ImGui.SameLine();
-            if (ImGui.Button($"Copy to ARR##{f}")) {
+            if (ImGui.Button($"📋 Copy to ARR##{f}")) {
                 var target = ArrReplayFolder;
                 if (target == null) {
                     Service.ChatGui.PrintError("[DeathViewer] ARealmRecorded replay folder unknown.");
@@ -136,6 +147,31 @@ public class RecordingsWindow : Window {
                     Directory.CreateDirectory(target);
                     File.Copy(f, Path.Combine(target, Path.GetFileName(f)), overwrite: true);
                     Service.ChatGui.Print($"[DeathViewer] Copied to ARR replay folder. Open ARealmRecorded and load it, then use /dv party to focus players.");
+                }
+            }
+        }
+        ImGui.EndChild();
+
+        // the game's own replay folder too (recordings made by the game / ARealmRecorded)
+        var gameDir = Game.ArrRecorder.ReplayFolder;
+        if (Directory.Exists(gameDir)) {
+            string[] gameDats;
+            try {
+                gameDats = Directory.GetFiles(gameDir, "FFXIV_*.dat")
+                    .Where(f => !f.EndsWith(".DeathViewerBak"))
+                    .OrderByDescending(File.GetLastWriteTime).ToArray();
+            } catch {
+                gameDats = [];
+            }
+            if (gameDats.Length > 0 && ImGui.CollapsingHeader($"Game replay folder ({gameDats.Length})##gamedats")) {
+                foreach (var f in gameDats.Take(50)) {
+                    ImGui.Text(Path.GetFileName(f));
+                    ImGui.SameLine();
+                    if (ImGui.Button($"▶ Play##{f}"))
+                        plugin.ReplayPlayer.Play(f);
+                    ImGui.SameLine();
+                    if (ImGui.Button($"👁 View##{f}"))
+                        plugin.DatViewerWindow.Open(f);
                 }
             }
         }
