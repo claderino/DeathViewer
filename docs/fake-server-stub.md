@@ -14,17 +14,19 @@ The bootstrap config reader (`ffxiv_dx11.exe+0xB9A60`) honors config keys
 `Documents/My Games/FINAL FANTASY XIV - A Realm Reborn/ffxiv.cfg` (or the dev config)
 points the client at our stub — **no code patching needed** (CFG + anti-cheat stay happy).
 
-## What exists now
+## What exists now — all inside the plugin (no external tools)
 
-`tools/fakeserver/fakeserver.py`:
-- lobby listener + zone listener (threads), full hex logging of every frame
-- zone loop: parses 16-byte-header frames, ACKs each packet with a same-type empty
-  reply (keeps `KeepAliveZone` satisfied), logs every opcode for capture-driven iteration
-- `--replay file.dat`: streams the .dat's decrypted server→client IPC segments as live
-  zone packets (the .dat stores plaintext IPC — we parse it in `DatReplay.cs` already)
-
-Run: `python tools/fakeserver/fakeserver.py --lobby-port 55555 --zone-port 55556 [--replay X.dat]`
-then set `LobbyHost01=127.0.0.1`, `LobbyPort01=55555` in ffxiv.cfg and start the game.
+`DeathViewer/Game/FakeServer.cs`, toggled from **DeathViewer Config → "Offline replay
+(fake server, no login)"**:
+- **Start/Stop fake server** button: in-process lobby + zone TCP listeners on
+  127.0.0.1:55555/55556, full frame logging to the Dalamud log (`[fake-lobby]`/`[fake-zone]`)
+- zone loop parses 16-byte-header frames, ACKs each packet with a same-type empty reply
+  (keeps `KeepAliveZone` satisfied), and streams the chosen .dat's decrypted
+  server→client IPC segments as live zone packets (`DatReplay.ReadSegments`)
+- **Launch offline client** button: writes a minimal `ffxiv.cfg` with
+  `LobbyHost01=127.0.0.1` / `LobbyPort01=…` into a fresh `-userpath` temp dir and starts a
+  second `ffxiv_dx11.exe` with that userpath + the current session args — the main client's
+  real login config is never touched.
 
 ## What remains (exact RE anchors, found this session)
 

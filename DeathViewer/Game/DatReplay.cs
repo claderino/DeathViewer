@@ -213,6 +213,24 @@ public sealed class DatReplay {
         return null;
     }
 
+    /// <summary>Enumerates the raw data segments of a .dat (for streaming to a fake zone server).</summary>
+    public static IEnumerable<(ushort op, uint ms, uint oid, byte[] payload)> ReadSegments(string path) {
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.Length < DataOffset + 12 || Encoding.ASCII.GetString(bytes, 0, 11) != "FFXIVREPLAY")
+            yield break;
+        var p = DataOffset;
+        while (p + 12 <= bytes.Length) {
+            var opcode = BitConverter.ToUInt16(bytes, p);
+            var len = BitConverter.ToUInt16(bytes, p + 2);
+            var ms = BitConverter.ToUInt32(bytes, p + 4);
+            var oid = BitConverter.ToUInt32(bytes, p + 8);
+            if (len > 0x8000 || p + 12 + len > bytes.Length)
+                yield break;
+            yield return (opcode, ms, oid, bytes.AsSpan(p + 12, len).ToArray());
+            p += 12 + len;
+        }
+    }
+
     private static string ReadCString(byte[] bytes, int off, int max) {
         var end = off;
         var limit = Math.Min(bytes.Length, off + max);

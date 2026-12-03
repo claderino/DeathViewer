@@ -210,6 +210,28 @@ public class ConfigWindow : Window {
             }
         }
 
+        if (ImGui.CollapsingHeader("Offline replay (fake server, no login)")) {
+            ImGui.TextWrapped("Starts a fake lobby+zone server inside the plugin. Launching the offline client points a second game instance at it via a separate -userpath config (your main client keeps its real login). Duty replays then play natively with no server responses needed.");
+            var fs = plugin.FakeServer;
+            ImGui.TextDisabled(fs.IsRunning
+                ? $"Fake server: RUNNING (lobby 127.0.0.1:{fs.LobbyPort}, zone 127.0.0.1:{fs.ZonePort})"
+                : "Fake server: stopped");
+            if (ImGui.Button(fs.IsRunning ? "Stop fake server" : "Start fake server")) {
+                if (fs.IsRunning) fs.Stop(); else fs.Start();
+            }
+            ImGui.SameLine();
+            var latestDat = Directory.Exists(cfg.OutputDirectory)
+                ? Directory.GetFiles(cfg.OutputDirectory, "*.dat").OrderByDescending(File.GetLastWriteTime).FirstOrDefault()
+                : null;
+            if (ImGui.Button("Launch offline client (fake server)")) {
+                if (!fs.IsRunning)
+                    fs.Start();
+                fs.LaunchOfflineClient(latestDat);
+            }
+            ImGui.SameLine();
+            ImGui.TextDisabled(latestDat == null ? "no .dat yet" : $"replay: {Path.GetFileName(latestDat)}");
+        }
+
         if (ImGui.CollapsingHeader("ARealmRecorded (other players' perspectives)")) {
             var arr = Service.PluginInterface.InstalledPlugins.FirstOrDefault(p => p.InternalName == "ARealmRecorded");
             ImGui.TextWrapped(arr == null

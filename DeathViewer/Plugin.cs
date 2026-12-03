@@ -22,6 +22,7 @@ public sealed class Plugin : IDalamudPlugin {
     internal DeathNotifier Notifier { get; }
     internal ArrRecorder ArrRecorder { get; }
     internal ReplayPlayer ReplayPlayer { get; }
+    internal Game.FakeServer FakeServer { get; } = new();
     internal Capture.MirrorWindow? Mirror;
     private bool wasInPlayback;
 
@@ -311,5 +312,6 @@ public sealed class Plugin : IDalamudPlugin {
         Engine.Dispose();
         ArrRecorder.Dispose();
         ReplayPlayer.Dispose();
+        FakeServer.Dispose();
     }
 }
