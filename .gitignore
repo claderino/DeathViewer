@@ -6,3 +6,6 @@ artifacts/
 .vs/
 packages.lock.json.user
 logs/
+dalamud*.log
+output.log
+*.dmp
