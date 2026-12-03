@@ -11,6 +11,17 @@ public sealed class DatActor {
     public float X, Y, Z;
     public uint SpawnMs;
     public uint? DeathMs;
+    /// <summary>BNpcName row id for NPC spawns (u32 @+0xC of the 0x012C payload); 0 for players.</summary>
+    public uint NameId;
+}
+
+/// <summary>An ActorControl (0x03A3) or status (0x0175) event from the replay.</summary>
+public sealed class DatEvent {
+    public uint Ms;
+    public uint EntityId;
+    public ushort Category;
+    public uint P1, P2, P3, P4;
+    public string Kind = "";
 }
 
 /// <summary>One interpolated movement sample parsed from a PositionUpdate (0x03C2) segment.</summary>
@@ -30,12 +41,14 @@ public sealed class DatReplay {
     public const ushort OpNpcSpawn = 0x012C;
     public const ushort OpActorControl = 0x03A3;
     public const ushort OpPositionUpdate = 0x03C2;
+    public const ushort OpStatusEffect = 0x0175;
     public const ushort ActorControlDeath = 0x6;
 
     // Spawn packet payload offsets (identified from real .dat captures on build 14363655).
     private const int PlayerSpawnPosOff = 0x210;
     private const int PlayerSpawnNameOff = 0x252;
     private const int NpcSpawnPosOff = 0x200;
+    private const int NpcSpawnNameIdOff = 0x0C;
 
     // FFXIVReplay file layout: sizeof(Header)=0x68, ChapterArray = 4 + 64*0xC = 0x304.
     private const int DataOffset = 0x68 + 0x304;
@@ -48,6 +61,8 @@ public sealed class DatReplay {
     public readonly List<(uint ms, uint entityId)> Deaths = new();
     /// <summary>Per-actor movement tracks from PositionUpdate (0x03C2) segments, sorted by ms.</summary>
     public readonly Dictionary<uint, List<DatPosSample>> Tracks = new();
+    /// <summary>All ActorControl (0x03A3) + status (0x0175) events, in file order.</summary>
+    public readonly List<DatEvent> Events = new();
 
     public static DatReplay? Load(string path) {
         try {
@@ -99,14 +114,39 @@ public sealed class DatReplay {
                             Y = BitConverter.ToSingle(bytes, data + NpcSpawnPosOff + 4),
                             Z = BitConverter.ToSingle(bytes, data + NpcSpawnPosOff + 8),
                             SpawnMs = ms,
+                            NameId = len >= NpcSpawnNameIdOff + 4 ? BitConverter.ToUInt32(bytes, data + NpcSpawnNameIdOff) : 0u,
                         };
                         actors[oid] = a;
                         break;
                     }
-                    case OpActorControl when len >= 4 && BitConverter.ToUInt16(bytes, data) == ActorControlDeath:
-                        replay.Deaths.Add((ms, oid));
-                        if (actors.TryGetValue(oid, out var dead))
-                            dead.DeathMs = ms;
+                    case OpActorControl when len >= 20: {
+                        var cat = BitConverter.ToUInt16(bytes, data);
+                        replay.Events.Add(new DatEvent {
+                            Ms = ms,
+                            EntityId = oid,
+                            Category = cat,
+                            P1 = BitConverter.ToUInt32(bytes, data + 4),
+                            P2 = BitConverter.ToUInt32(bytes, data + 8),
+                            P3 = BitConverter.ToUInt32(bytes, data + 12),
+                            P4 = BitConverter.ToUInt32(bytes, data + 16),
+                            Kind = "actorctl",
+                        });
+                        if (cat == ActorControlDeath) {
+                            replay.Deaths.Add((ms, oid));
+                            if (actors.TryGetValue(oid, out var dead))
+                                dead.DeathMs = ms;
+                        }
+                        break;
+                    }
+
+                    // status effect packet: buff id u16 @+2 (decoded from captures)
+                    case OpStatusEffect when len >= 8:
+                        replay.Events.Add(new DatEvent {
+                            Ms = ms,
+                            EntityId = oid,
+                            Category = BitConverter.ToUInt16(bytes, data + 2),
+                            Kind = "status",
+                        });
                         break;
 
                     // PositionUpdate: u16 x,y,z @+6,+8,+10 with world = v/32.768 - 1000

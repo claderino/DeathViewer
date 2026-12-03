@@ -90,7 +90,10 @@ everything needed. Option B stays available as the vanilla-fidelity buttons.
        interpolation (`DatReplay.Tracks`, `GetPosAt`)
 4. [x] Party list from the .dat with click-to-follow camera in the 3D view
        (works for any player in the packet log)
-5. [ ] Optional later: more opcodes (casts `0x03A3` cats, effect results
-       `0x034A`, status `0x0175`), NPC names from BNpcName sheet via Lumina,
-       real terrain/models from sqpack (needs full client re-implementation —
-       see limits above)
+5. [x] More opcodes: full ActorControl `0x03A3` event stream (category + 4 params,
+       death = cat 0x6) and status packets `0x0175` (buff id u16 @+2), shown in an
+       Events panel with names resolved from the Status sheet; NPC names resolved
+       from the BNpcName sheet via Lumina (`NpcSpawn` nameId = u32 @+0xC, verified
+       on captures: 25601/25602 …), read straight from sqpack — no game state needed.
+6. [ ] Optional later: effect results `0x034A`, real terrain/models from sqpack
+       (needs full client re-implementation — see limits above)

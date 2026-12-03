@@ -47,6 +47,22 @@ public unsafe class DatViewerWindow : Window {
             return;
         }
 
+        // resolve NPC names from the BNpcName sheet (reads sqpack via Lumina - no game state needed)
+        try {
+            var bnpc = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.BNpcName>();
+            foreach (var a in replay.Actors) {
+                if (a.IsPlayer || a.NameId == 0)
+                    continue;
+                var row = bnpc?.GetRowOrDefault(a.NameId);
+                var n = row?.Singular.ToString();
+                if (!string.IsNullOrWhiteSpace(n))
+                    a.Name = n;
+            }
+            DvLog.Info($"dat viewer: resolved {replay.Actors.Count(a => !a.IsPlayer && !a.Name.StartsWith("NPC 0x"))} NPC names from BNpcName");
+        } catch (Exception e) {
+            DvLog.Warn($"dat viewer: BNpcName resolution failed: {e.Message}");
+        }
+
         // Texture the 3D ground plane with the game's own map image for the replay's
         // territory. The game builds map texture paths at runtime (ui/map/%s/%s/%sm%s);
         // we ask AgentMap to open the map for that territory (OpenMapByMapId), which sets
@@ -173,6 +189,38 @@ public unsafe class DatViewerWindow : Window {
             DrawCanvas3D();
         else
             DrawCanvas();
+
+        DrawEvents();
+    }
+
+    // ActorControl / status events around the scrub position
+    private void DrawEvents() {
+        if (replay!.Events.Count == 0)
+            return;
+        if (!ImGui.CollapsingHeader($"Events ({replay.Events.Count})##datevents"))
+            return;
+        var statusSheet = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Status>();
+        // events up to the scrub time, newest last, cap for display
+        var upTo = replay.Events.Where(e => e.Ms <= scrubMs).ToList();
+        var shown = upTo.Count > 14 ? upTo[^14..] : upTo;
+        foreach (var e in shown) {
+            var actor = replay.Actors.FirstOrDefault(a => a.EntityId == e.EntityId);
+            var name = actor?.Name ?? $"0x{e.EntityId:X8}";
+            string desc;
+            if (e.Kind == "status") {
+                var sname = statusSheet?.GetRowOrDefault(e.Category)?.Name.ToString();
+                desc = $"buff {(string.IsNullOrWhiteSpace(sname) ? $"#{e.Category}" : sname)}";
+            } else {
+                desc = Enum.IsDefined(typeof(ActorControlCategory), (uint)e.Category)
+                    ? ((ActorControlCategory)e.Category).ToString()
+                    : $"cat {e.Category}";
+                if (e.Category == DatReplay.ActorControlDeath)
+                    desc = "💀 death";
+            }
+            ImGui.TextColored(new Vector4(0.9f, 0.85f, 0.5f, 1f), $"t={e.Ms / 1000f,7:F1}s");
+            ImGui.SameLine();
+            ImGui.Text($"{name}: {desc}");
+        }
     }
 
     // Simple software 3D projection: orbit camera looking at the fight's center,
