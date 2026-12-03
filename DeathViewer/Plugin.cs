@@ -252,14 +252,19 @@ public sealed class Plugin : IDalamudPlugin {
                 RecordingsWindow.Toggle();
                 break;
             case "datview":
-                var latest = Directory.Exists(Config.OutputDirectory)
-                    ? Directory.GetFiles(Config.OutputDirectory, "*.dat").OrderByDescending(File.GetLastWriteTime).FirstOrDefault()
-                    : null;
-                if (latest != null)
-                    DatViewerWindow.Open(latest);
+            case var dv when dv.StartsWith("datview ", StringComparison.OrdinalIgnoreCase): {
+                var arg = arguments.Trim().Substring("datview".Length).Trim();
+                var path = arg.Length > 0 && File.Exists(arg)
+                    ? arg
+                    : (Directory.Exists(Config.OutputDirectory)
+                        ? Directory.GetFiles(Config.OutputDirectory, "*.dat").OrderByDescending(File.GetLastWriteTime).FirstOrDefault()
+                        : null);
+                if (path != null)
+                    DatViewerWindow.Open(path);
                 else
-                    Service.ChatGui.PrintError("[DeathViewer] No .dat files in the output folder yet.");
+                    Service.ChatGui.PrintError("[DeathViewer] No .dat file found. Usage: /dv datview <path-to.dat>");
                 break;
+            }
             case "party":
                 PartyPanel.Toggle();
                 break;

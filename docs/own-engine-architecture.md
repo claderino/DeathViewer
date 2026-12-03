@@ -42,3 +42,45 @@ the replay path in the real client just feeds packets into the live engine
 (`beginPlayback` 0x84E570 arms a reader; `0x84EBA0` injects segments into the normal packet
 dispatch). Our engine therefore renders a schematic-but-asset-rich view instead of pixel-exact
 3D, and uses the game's own native replay (ReplayPlayer, works outside duties) for full fidelity.
+
+---
+
+## Update (build a50af1e): engine finished + verified against real assets
+
+### What was fixed (all verified against a real .dat capture + the real sqpack)
+
+- **Position scale**: PositionUpdate (0x03C2) world = raw u16 / 32.768 - 1000 (was /32768 —
+  every position collapsed to ≈-999.4, which is why earlier renders were blank).
+- **World axes**: FFXIV world is X/Y ground plane, **Z up**. `ReplayScene.WorldToRender`
+  maps (x,y,z) → render (x, z, y). Ground plane sits at the actors' min Z.
+- **Spawn layouts** (FFXIVClientStructs SpawnPlayerPacket/SpawnNpcPacket, verified on
+  build 14363655): pos @ Common+0x1F0 (0x210 player / 0x200 npc), name @ +0x232 (0x252),
+  ClassJob @ +0x77 (0x97), Level @ +0x76 (0x96), heading u16 @ +0x62, CustomizeData @ +0x252
+  (0x272), NPC BaseId @ +0x30 (0x40), NameId @ +0x34 (0x44), ModelChara u16 @ +0x60 (0x70).
+- **Map texture**: `ui/map/{mapId0}/{mapId1}/{mapId0}{mapId1}m_m.tex` (e.g. map `z5d2/01` →
+  `ui/map/z5d2/01/z5d201m_m.tex`), Map sheet row gives SizeFactor/OffsetX/OffsetY;
+  world→px: `1024 + (world + Offset) * SizeFactor / 100`.
+- **Models**: own `MdlParser` (MDL v6, layout from the game's loader): header 0x44,
+  136 B vertex declarations, string table, 56 B model header, element ids, 3×60 B lods,
+  36 B meshes, material name offsets → mtrl → diffuse `_d.tex`. NPC: ModelChara row →
+  Type 3 = `chara/monster/m{NNNN}/obj/body/b0001/model/m{NNNN}b0001.mdl`; player:
+  `chara/human/c{tribe<<8|sex+1}/obj/body/b0001/model/c....b0001_top.mdl`.
+  mdl model space is already Y-up (no axis rotation needed).
+- **In-plugin**: `PluginAssetSource` (IAssetSource over DataManager/Lumina) +
+  `DatViewerWindow` 3D mode renders via `SwRenderer` into an ImGui texture
+  (`TextureProvider.CreateFromRaw`, R8G8B8A8). 2D top-down view fixed to X/Y plane.
+
+### Verification (headless harness /c/dvtest/engine, real sqpack on \tsclient, real .dat)
+
+`sample.dat` = ContentFinderCondition 823 (the Lunar Subterrane), 29.6 s, 10 actors
+(1 player job 34 SAM lvl 100, 9 NPCs incl. voidmoon panopt/dahak/plague), 36 damage events.
+Rendered frames: 86–96 % non-background pixels, 20–25 % bright, 30–77 color buckets;
+map texture + real .mdl actor meshes confirmed (close-up on the player: 92.7 % coverage).
+Output PNGs: /c/dvtest/frame_*.png.
+
+### Launch notes (sandbox)
+
+Launching the game in this sandbox is not possible end-to-end: no zone server exists locally,
+direct `ffxiv_dx11.exe` launch exits/crashes before login, and the Square auth endpoints are
+unreachable through the proxy. The engine needs no login — it replays .dat purely from the
+file + sqpack. In-game: `/dv datview <path.dat>` (or the 👁 button in the Recordings window).
