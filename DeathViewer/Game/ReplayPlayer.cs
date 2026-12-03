@@ -129,20 +129,35 @@ public unsafe class ReplayPlayer : IDisposable {
 
     private static string GateReport(nint modulePtr, ushort territory, ushort contentId) {
         try {
-            var globalPlus = Marshal.ReadIntPtr(ImageBase + 0x290de90 + 0x2b40); // DAT_14290de90+0x2b40
-            var cl = Marshal.GetDelegateForFunctionPointer<ContentLookupDelegate>(ImageBase + 0x5F54B0);
+            // DAT_14290de90 is a global holding a base pointer; the lookup arg is *(base + 0x2b40).
+            // Validate both pointers are inside the game module before dereferencing - a bad
+            // deref here crashes the whole game (C0000005 inside ExdModule.GetRowBySheetIndexAndRowId).
+            var modBase = ImageBase;
+            var modSize = System.Diagnostics.Process.GetCurrentProcess().MainModule!.ModuleMemorySize;
+            bool Sane(nint p) => p >= modBase && p < modBase + modSize;
+            var root = Marshal.ReadIntPtr(modBase + 0x290de90);
+            if (!Sane(root))
+                return $"gate report unavailable: DAT_14290de90 root 0x{root:X} outside module";
+            var globalPlus = Marshal.ReadIntPtr(root + 0x2b40);
+            if (!Sane(globalPlus))
+                return $"gate report unavailable: root+0x2b40 -> 0x{globalPlus:X} outside module";
+            var cl = Marshal.GetDelegateForFunctionPointer<ContentLookupDelegate>(modBase + 0x5F54B0);
             string LookupDesc(uint key) {
                 var r = cl(globalPlus, 0x5e, key);
                 if (r == 0)
                     return $"key {key}: null";
                 var inner = Marshal.ReadIntPtr(r);
+                if (!Sane(inner))
+                    return $"key {key}: entry 0x{r:X} *unreadable";
                 if (inner == 0)
                     return $"key {key}: *null";
                 return $"key {key}: entry 0x{inner:X} byte@+0x31={Marshal.ReadByte(inner + 0x31)}";
             }
             var cr = Marshal.GetDelegateForFunctionPointer<ContentRowLookupDelegate>(ImageBase + 0x83C820);
             var ce = cr(contentId);
-            var contentDesc = ce == 0 ? $"content {contentId}: null" : $"content {contentId}: entry 0x{ce:X} byte@+0x7c={Marshal.ReadByte(ce + 0x7c)}";
+            var contentDesc = ce == 0 ? $"content {contentId}: null"
+                : !Sane(ce) ? $"content {contentId}: entry 0x{ce:X} unreadable"
+                : $"content {contentId}: entry 0x{ce:X} byte@+0x7c={Marshal.ReadByte(ce + 0x7c)}";
             var ui = Marshal.GetDelegateForFunctionPointer<GetUiModuleDelegate>(ImageBase + 0xB7A9B0)();
             var idle = Marshal.GetDelegateForFunctionPointer<UiIdleDelegate>(ImageBase + 0xB86BB0)(ui);
             var build = Marshal.GetDelegateForFunctionPointer<CurrentBuildDelegate>(ImageBase + 0x850460)(modulePtr);

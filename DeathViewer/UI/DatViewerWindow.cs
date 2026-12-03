@@ -20,9 +20,9 @@ public unsafe class DatViewerWindow : Window {
     private float yaw = 0.6f, pitch = 0.9f, dist = 60f;
     private uint followId;
     private Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap? mapBg;
+    private Dalamud.Interface.Textures.ISharedImmediateTexture? mapBgTex; // polled until the wrap is ready
     private Lumina.Excel.Sheets.Map? mapRow;
-    private uint pendingMapTerritory;
-    private string prevMapBgPath = "";
+    private string mapBgPath = "";
 
     public DatViewerWindow(Plugin plugin) : base("DeathViewer .dat replay###deathviewerDatViewer") {
         this.plugin = plugin;
@@ -39,39 +39,46 @@ public unsafe class DatViewerWindow : Window {
         followId = 0;
         IsOpen = true;
         mapBg = null;
+        mapBgTex = null;
         mapRow = null;
-        pendingMapTerritory = 0;
+        mapBgPath = "";
         DvLog.Info($"dat viewer: opened {Path.GetFileName(path)} (content {replay?.ContentId})");
         if (replay == null) {
             Service.ChatGui.PrintError($"[DeathViewer] Could not parse {path}");
             return;
         }
 
-        // resolve NPC names from the BNpcName sheet (reads sqpack via Lumina - no game state needed)
+        // resolve NPC names/models from BNpcBase (the spawn's u32 @+0xC is a BNpcBase row id)
         try {
-            var bnpc = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.BNpcName>();
-            var dbg = replay.Actors.Where(a => !a.IsPlayer).Take(3)
-                .Select(a => $"{a.NameId}->{(bnpc?.GetRowOrDefault(a.NameId)?.Singular.ToString() ?? "<null>")}");
+            var bnpcBase = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.BNpcBase>();
+            var bnpcName = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.BNpcName>();
+            var dbg = new List<string>();
             foreach (var a in replay.Actors) {
                 if (a.IsPlayer || a.NameId == 0)
                     continue;
-                var row = bnpc?.GetRowOrDefault(a.NameId);
-                var n = row?.Singular.ToString();
-                if (string.IsNullOrWhiteSpace(n))
-                    n = row?.Plural.ToString();
+                var b = bnpcBase?.GetRowOrDefault(a.NameId);
+                if (b == null) {
+                    if (dbg.Count < 3) dbg.Add($"{a.NameId}->no BNpcBase row");
+                    continue;
+                }
+                // BNpcBase has no name column in this schema; try BNpcName with the same id as a fallback
+                var n = bnpcName?.GetRowOrDefault(a.NameId)?.Singular.ToString();
+                if (string.IsNullOrWhiteSpace(n) && b.Value.ModelChara.Value is { } mc)
+                    n = null; // name resolution via ModelChara is not possible; keep id label
                 if (!string.IsNullOrWhiteSpace(n))
                     a.Name = n;
+                if (dbg.Count < 3)
+                    dbg.Add($"{a.NameId}->modelChara {b.Value.ModelChara.RowId}");
             }
-            DvLog.Info($"dat viewer: resolved {replay.Actors.Count(a => !a.IsPlayer && !a.Name.StartsWith("NPC 0x"))} NPC names from BNpcName (sample: {string.Join(", ", dbg)})");
+            DvLog.Info($"dat viewer: resolved {replay.Actors.Count(a => !a.IsPlayer && !a.Name.StartsWith("NPC 0x"))} NPC names (sample: {string.Join(", ", dbg)})");
         } catch (Exception e) {
-            DvLog.Warn($"dat viewer: BNpcName resolution failed: {e.Message}");
+            DvLog.Warn($"dat viewer: BNpcBase resolution failed: {e.Message}");
         }
 
         // Texture the 3D ground plane with the game's own map image for the replay's
-        // territory. The game builds map texture paths at runtime (ui/map/%s/%s/%sm%s);
-        // we ask AgentMap to open the map for that territory (OpenMapByMapId), which sets
-        // CurrentMapBgPath, then read the path and load the texture via TextureProvider -
-        // the running game has the whole sqpack, no files need to be copied.
+        // territory. We compute the ui/map/... path from the TerritoryType Bg path
+        // (same components the game's builder at 0xFC5BF0 uses) and validate it against
+        // the sqpack index via Lumina - no AgentMap, so the in-game map window never opens.
         try {
             var cfc = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.ContentFinderCondition>().GetRowOrDefault(replay.ContentId);
             var territory = cfc?.TerritoryType.RowId ?? 0;
@@ -80,55 +87,57 @@ public unsafe class DatViewerWindow : Window {
                 return;
             }
 
-            mapRow = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>()
-                .GetRowOrDefault(territory)?.Map.Value;
-            if (mapRow is not { } mr) {
-                DvLog.Warn($"dat viewer: no map row for territory {territory} - plain grid");
-                return;
+            var tt = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().GetRowOrDefault(territory);
+            mapRow = tt?.Map.Value;
+            var bg = tt?.Bg.ToString() ?? "";
+            DvLog.Info($"dat viewer: territory {territory} bg='{bg}' mapRow={mapRow?.RowId}");
+
+            var comps = bg.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var candidates = new List<string>();
+            if (comps.Length >= 2) {
+                var x = comps[^2];
+                var y = comps[^1];
+                candidates.Add($"ui/map/{x}/{y}/{x}{y}m_m.tex");
+                candidates.Add($"ui/map/{x}/{y}/{y}{x}m_m.tex");
+                candidates.Add($"ui/map/{y}/{x}/{y}{x}m_m.tex");
+                candidates.Add($"ui/map/{x}/{y}/{x}m{y}.tex");
+                candidates.Add($"ui/map/{x}/{y}/{y}m{x}.tex");
             }
-
-            var agentMap = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentMap.Instance();
-            if (agentMap == null) {
-                DvLog.Warn("dat viewer: AgentMap instance null - plain grid");
-                return;
+            if (mapRow is { } mr) {
+                var id = mr.Id.ToString();
+                var dir = id.Length >= 2 ? id[..2] : id;
+                candidates.Add($"ui/map/{dir}/{id}/{id}m_m.tex");
+                candidates.Add($"ui/map/{id}/{id}m_m.tex");
             }
-
-            // OpenMapByMapId switches the map asynchronously - poll CurrentMapBgPath in
-            // Draw() until it reflects the new territory, then load the texture.
-            prevMapBgPath = agentMap->CurrentMapBgPath.ToString();
-            agentMap->OpenMapByMapId(mr.RowId, territory);
-            pendingMapTerritory = territory;
-            DvLog.Info($"dat viewer: resolving map background for territory {territory} (content {replay.ContentId}), was '{prevMapBgPath}'");
-
-            // if the call opened the map window, hide it again
-            var mapAddon = Service.GameGui.GetAddonByName("Map");
-            if (mapAddon.Address != 0)
-                ((FFXIVClientStructs.FFXIV.Component.GUI.AtkUnitBase*)mapAddon.Address)->Hide(true, true, 0);
+            var gd = Service.DataManager.GameData;
+            foreach (var c in candidates) {
+                if (gd.FileExists(c)) {
+                    mapBgPath = c;
+                    break;
+                }
+            }
+            if (mapBgPath == "")
+                DvLog.Warn($"dat viewer: no map file found for territory {territory}; tried: {string.Join(" | ", candidates)}");
+            else {
+                mapBgTex = Service.TextureProvider.GetFromGame(mapBgPath); // wrap loads async; polled in Draw
+                DvLog.Info($"dat viewer: map background '{mapBgPath}' requested");
+            }
         } catch (Exception e) {
             DvLog.Warn($"dat viewer: map background unavailable ({e.Message}) - using plain grid");
         }
     }
 
     private void PollMapBackground() {
-        if (pendingMapTerritory == 0 || mapBg != null)
-            return;
-        try {
-            var agentMap = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentMap.Instance();
-            if (agentMap == null)
-                return;
-            var bgPath = agentMap->CurrentMapBgPath.ToString();
-            // accept any non-empty ui/map path - the path may be unchanged when the replay's
-            // territory is the zone we are already in, so waiting for a change never fires
-            if (!string.IsNullOrEmpty(bgPath) && bgPath.StartsWith("ui/map/", StringComparison.OrdinalIgnoreCase)) {
-                if (!bgPath.EndsWith(".tex", StringComparison.OrdinalIgnoreCase))
-                    bgPath += ".tex";
-                mapBg = Service.TextureProvider.GetFromGame(bgPath).GetWrapOrDefault();
-                pendingMapTerritory = 0;
-                DvLog.Info($"dat viewer: map background '{bgPath}' loaded (texture {(mapBg != null ? "ok" : "FAILED")})");
+        // the game loads textures asynchronously - poll until the wrap is ready
+        if (mapBg == null && mapBgTex != null) {
+            try {
+                mapBg = mapBgTex.GetWrapOrDefault();
+                if (mapBg != null)
+                    DvLog.Info($"dat viewer: map background '{mapBgPath}' texture ready");
+            } catch (Exception e) {
+                DvLog.Warn($"dat viewer: map poll failed: {e.Message}");
+                mapBgTex = null;
             }
-        } catch (Exception e) {
-            DvLog.Warn($"dat viewer: map poll failed: {e.Message}");
-            pendingMapTerritory = 0;
         }
     }
 
@@ -362,7 +371,7 @@ public unsafe class DatViewerWindow : Window {
                     : new Vector4(0.95f, 0.55f, 0.15f, 1f);
             if (baseP is { } bp)
                 draw.AddLine(bp, hp, ImGui.GetColorU32(new Vector4(color.X, color.Y, color.Z, 0.5f)), 2f);
-            var img = a.IsPlayer ? ActorVisuals.GetJobIcon(a.Job)?.Handle : ActorVisuals.GetNpcThumbnail(a.ModelField)?.Handle;
+            var img = a.IsPlayer ? ActorVisuals.GetJobIcon(a.Job)?.Handle : ActorVisuals.GetNpcThumbnail(a.NameId)?.Handle;
             if (img is { } ih) {
                 var isz = a.IsPlayer ? 22f : 44f;
                 draw.AddImage(ih, hp + new Vector2(-isz / 2, -isz - 6), hp + new Vector2(isz / 2, -6));
@@ -449,7 +458,7 @@ public unsafe class DatViewerWindow : Window {
                 : a.IsPlayer
                     ? new Vector4(0.35f, 0.6f, 0.95f, 1f)
                     : new Vector4(0.95f, 0.55f, 0.15f, 1f);
-            var img2 = a.IsPlayer ? ActorVisuals.GetJobIcon(a.Job)?.Handle : ActorVisuals.GetNpcThumbnail(a.ModelField)?.Handle;
+            var img2 = a.IsPlayer ? ActorVisuals.GetJobIcon(a.Job)?.Handle : ActorVisuals.GetNpcThumbnail(a.NameId)?.Handle;
             if (img2 is { } ih2) {
                 var isz = a.IsPlayer ? 20f : 36f;
                 draw.AddImage(ih2, p + new Vector2(-isz / 2, -isz - 4), p + new Vector2(isz / 2, -4));

@@ -37,42 +37,52 @@ public static class ActorVisuals {
         return w;
     }
 
-    /// <summary>Software-rendered bind-pose thumbnail of an NPC model, or null.</summary>
-    public static IDalamudTextureWrap? GetNpcThumbnail(uint modelField) {
-        if (modelField == 0)
+    /// <summary>Software-rendered bind-pose thumbnail of an NPC model, or null.
+    /// <paramref name="bnpcBaseId"/> is the BNpcBase row id from the spawn packet (u32 @+0xC);
+    /// the actual model comes from BNpcBase -> ModelChara -> (Model, Base, Type).</summary>
+    public static IDalamudTextureWrap? GetNpcThumbnail(uint bnpcBaseId) {
+        if (bnpcBaseId == 0)
             return null;
-        if (npcThumbs.TryGetValue(modelField, out var cached))
+        if (npcThumbs.TryGetValue(bnpcBaseId, out var cached))
             return cached;
         IDalamudTextureWrap? w = null;
         try {
             var gd = Service.DataManager.GameData;
-            var model = modelField & 0xFFFF;
-            var bodies = new[] { (modelField >> 16) & 0xFF, (modelField >> 8) & 0xFF, 0u, 1u };
-            var candidates = bodies
-                .Select(b => $"chara/monster/m{model:D4}/obj/body/b{b:D4}/model/m{model:D4}.mdl")
-                .Concat(new[] { $"chara/monster/m{model:D4}/model/m{model:D4}.mdl" })
-                .Distinct()
-                .ToArray();
-            MdlFile? mdl = null;
-            var tried = new List<string>();
-            foreach (var c in candidates) {
-                tried.Add(c);
-                try {
-                    mdl = gd.GetFile<MdlFile>(c);
-                    if (mdl != null) {
-                        DvLog.Info($"npc model {modelField:X8} -> {c}");
-                        break;
+            var bnpcBase = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.BNpcBase>().GetRowOrDefault(bnpcBaseId);
+            if (bnpcBase == null) {
+                DvLog.Warn($"npc thumbnail: no BNpcBase row {bnpcBaseId}");
+            } else {
+                var mc = bnpcBase.Value.ModelChara.Value;
+                if (mc.RowId != 0) {
+                    var model = mc.Model;
+                    var bodyBase = mc.Base;
+                    var candidates = new[] {
+                        $"chara/monster/m{model:D4}/obj/body/b{bodyBase:D4}/model/m{model:D4}.mdl",
+                        $"chara/monster/m{model:D4}/obj/body/b0001/model/m{model:D4}.mdl",
+                        $"chara/monster/m{model:D4}/model/m{model:D4}.mdl",
+                    };
+                    MdlFile? mdl = null;
+                    var tried = new List<string>();
+                    foreach (var c in candidates) {
+                        tried.Add(c);
+                        if (gd.FileExists(c)) {
+                            mdl = gd.GetFile<MdlFile>(c);
+                            if (mdl != null) {
+                                DvLog.Info($"npc {bnpcBaseId} (modelChara {mc.RowId}, type {mc.Type}) -> {c}");
+                                break;
+                            }
+                        }
                     }
-                } catch { /* try next candidate */ }
+                    if (mdl == null)
+                        DvLog.Warn($"npc {bnpcBaseId} model not found (modelChara {mc.RowId}); tried: {string.Join(" | ", tried)}");
+                    else
+                        w = Rasterize(new Lumina.Models.Models.Model(mdl, Lumina.Models.Models.Model.ModelLod.High, 1), 128);
+                }
             }
-            if (mdl == null)
-                DvLog.Warn($"npc model {modelField:X8} not found; tried: {string.Join(" | ", tried)}");
-            if (mdl != null)
-                w = Rasterize(new Lumina.Models.Models.Model(mdl, Lumina.Models.Models.Model.ModelLod.High, 1), 128);
         } catch (Exception e) {
-            DvLog.Warn($"npc thumbnail {modelField:X8} failed: {e.Message}");
+            DvLog.Warn($"npc thumbnail {bnpcBaseId} failed: {e.Message}");
         }
-        npcThumbs[modelField] = w;
+        npcThumbs[bnpcBaseId] = w;
         return w;
     }
 
