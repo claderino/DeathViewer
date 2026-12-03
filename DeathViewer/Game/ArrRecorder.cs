@@ -116,8 +116,8 @@ public unsafe class ArrRecorder : IDisposable {
             // With the in-game setting ON the game's own checks pass for duties.
             // (ARealmRecorded's extra status&1 guard is not used: on current builds the
             // status byte reads 0x00 at zone-in and would block recording forever.)
-            if (!settingOn) {
-                DvLog.Info($"zone-in packet: skipping recorder (setting OFF, status=0x{status:X2})");
+            if (!settingOn || !plugin.Config.RecordingEnabled) {
+                DvLog.Info($"zone-in packet: skipping recorder (settingOn={settingOn}, recordingEnabled={plugin.Config.RecordingEnabled}, status=0x{status:X2})");
                 return;
             }
 
@@ -138,6 +138,8 @@ public unsafe class ArrRecorder : IDisposable {
     /// <summary>Called periodically after login - if we are already inside a whitelisted duty, start recording now (the zone-in packet already fired before the setting was ON).</summary>
     public unsafe void OnReplaySettingEnabled() {
         try {
+            if (!plugin.Config.RecordingEnabled)
+                return; // user explicitly stopped recording - don't restart
             var module = Common.ContentsReplayModule;
             if (!Common.IsValid(module) || module == null)
                 return;

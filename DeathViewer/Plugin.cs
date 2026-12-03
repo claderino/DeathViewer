@@ -139,6 +139,14 @@ public sealed class Plugin : IDalamudPlugin {
             Config.RecordingEnabled = true;
             Config.Save();
             _ = StartRecordingAsync();
+            // starting recording also starts the .dat recorder if we're in a duty
+            if (Config.RecordPacketReplay && !ArrRecorder.ArrLoaded) {
+                try {
+                    ArrRecorder.OnReplaySettingEnabled();
+                } catch (Exception e) {
+                    DvLog.Error(e, "OnReplaySettingEnabled failed");
+                }
+            }
         }
 
         UpdateDtrEntry();
@@ -167,7 +175,7 @@ public sealed class Plugin : IDalamudPlugin {
         // If we are already inside a duty when the plugin loads / the setting is already ON,
         // no zone-in packet will fire - kick the .dat recorder directly, and keep checking
         // every few seconds (module status bit may only be set after login settles).
-        if (Service.ClientState.IsLoggedIn && Config.RecordPacketReplay &&
+        if (Service.ClientState.IsLoggedIn && Config.RecordPacketReplay && Config.RecordingEnabled &&
             (DateTime.UtcNow - lastReplayKick).TotalSeconds >= 5) {
             lastReplayKick = DateTime.UtcNow;
             replayKickDone = true;
@@ -256,6 +264,13 @@ public sealed class Plugin : IDalamudPlugin {
                 Config.RecordingEnabled = true;
                 Config.Save();
                 _ = StartRecordingAsync();
+                if (Config.RecordPacketReplay && !ArrRecorder.ArrLoaded) {
+                    try {
+                        ArrRecorder.OnReplaySettingEnabled();
+                    } catch (Exception e) {
+                        DvLog.Error(e, "OnReplaySettingEnabled failed");
+                    }
+                }
                 break;
             case "record off":
                 Config.RecordingEnabled = false;
