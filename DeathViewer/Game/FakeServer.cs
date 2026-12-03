@@ -137,9 +137,18 @@ public sealed class FakeServer : IDisposable {
                     var lines = headerText.Split("\r\n");
                     var requestLine = lines.Length > 0 ? lines[0] : "";
                     var contentLength = 0;
-                    foreach (var line in lines)
+                    var expectsContinue = false;
+                    foreach (var line in lines) {
                         if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                             int.TryParse(line.Substring(15).Trim(), out contentLength);
+                        if (line.StartsWith("Expect:", StringComparison.OrdinalIgnoreCase) &&
+                            line.IndexOf("100-continue", StringComparison.OrdinalIgnoreCase) >= 0)
+                            expectsContinue = true;
+                    }
+                    // WinHTTP may wait for 100-continue before sending the body - answer it
+                    // or the request stalls forever.
+                    if (expectsContinue)
+                        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n"), ct);
                     var bodyStart = headerEnd + 4;
                     while (buf.Count < bodyStart + contentLength) {
                         var n = await stream.ReadAsync(tmp, ct);
@@ -156,7 +165,8 @@ public sealed class FakeServer : IDisposable {
                         cmd = body.Substring(0, 10); // "//**sqexNNNN"
                         xml = body.Substring(10);
                     }
-                    DvLog.Info($"[fake-lobby] {requestLine} body[{body.Length}B] cmd={cmd} xml={Trunc(xml, 600)}");
+                    var debug = Plugin.Instance?.Config.DebugLogging == true;
+                    DvLog.Info($"[fake-lobby] {requestLine} body[{body.Length}B] cmd={cmd} xml={(debug ? xml : Trunc(xml, 600))}");
 
                     var respBody = System.Text.Encoding.UTF8.GetBytes(BuildLobbyResponse(cmd, xml));
                     var respHead = System.Text.Encoding.ASCII.GetBytes(
@@ -306,6 +316,7 @@ public sealed class FakeServer : IDisposable {
             };
             System.Diagnostics.Process.Start(psi);
             DvLog.Info($"offline client launched via {launchExe} (userpath={userDir}, lobby=127.0.0.1:{LobbyPort}, replay={(replayPath == null ? "none" : Path.GetFileName(replayPath))})");
+            Service.ChatGui.Print($"[DeathViewer] Offline client launched via {Path.GetFileName(launchExe)} - watch for [fake-lobby] requests in the log.");
             return true;
         } catch (Exception e) {
             DvLog.Error(e, "offline client launch failed");
