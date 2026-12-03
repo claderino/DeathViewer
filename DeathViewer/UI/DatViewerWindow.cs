@@ -246,6 +246,12 @@ public unsafe class DatViewerWindow : Window {
     }
 
     private string DescribeEvent(DatEvent e, Lumina.Excel.ExcelSheet<Lumina.Excel.Sheets.Status>? statusSheet) {
+        if (e.Kind == "damage") {
+            var actionSheet = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Action>();
+            var aname = actionSheet?.GetRowOrDefault(e.Category)?.Name.ToString();
+            var caster = replay!.Actors.FirstOrDefault(a => a.EntityId == e.P1);
+            return $"⚔ {(string.IsNullOrWhiteSpace(aname) ? $"action {e.Category}" : aname)} from {caster?.Name ?? $"0x{e.P1:X8}"} for {e.P2:N0}";
+        }
         if (e.Kind == "status") {
             var sname = statusSheet?.GetRowOrDefault(e.Category)?.Name.ToString();
             return $"buff {(string.IsNullOrWhiteSpace(sname) ? $"#{e.Category}" : sname)}";
@@ -470,8 +476,48 @@ public unsafe class DatViewerWindow : Window {
             }
         }
 
+        // floating damage numbers at the target's position (last 1.5s, fade out)
+        foreach (var d in replay.Damages) {
+            if (d.Ms > scrubMs || d.Ms < scrubMs - 1500 || d.Amount == 0)
+                continue;
+            var ta = all.FirstOrDefault(x => x.EntityId == d.TargetId);
+            if (ta == null)
+                continue;
+            var tp = PosOf(ta);
+            if (Project(tp.x, tp.y + 3f, tp.z) is not { } dp)
+                continue;
+            var age = (scrubMs - d.Ms) / 1500f;
+            var col = ta.IsPlayer
+                ? new Vector4(1f, 0.25f, 0.25f, 1f - age)
+                : new Vector4(1f, 0.75f, 0.2f, 1f - age);
+            draw.AddText(dp + new Vector2(-20, -10 - age * 30), ImGui.GetColorU32(col), $"{d.Amount:N0}");
+        }
+
         ImGui.SetCursorScreenPos(tl + new Vector2(0, size.Y + 4));
         ImGui.TextDisabled($"t={scrubMs / 1000f:F1}s / {replay.TotalMs / 1000f:F1}s - 3D view (drag yaw/pitch/dist; actors move from 0x03C2 position packets{(followId != 0 ? "; following " + (replay.Actors.FirstOrDefault(a => a.EntityId == followId)?.Name ?? "?") : "")})");
+
+        // damage timeline strip: red ticks = damage to players, orange = to enemies; click to scrub
+        var tlAvail = ImGui.GetContentRegionAvail();
+        var stripH = 26f;
+        var stripW = Math.Max(100, tlAvail.X);
+        var stripPos = ImGui.GetCursorScreenPos();
+        ImGui.InvisibleButton("##dmgstrip", new Vector2(stripW, stripH));
+        if (ImGui.IsItemClicked())
+            scrubMs = Math.Clamp((float)(ImGui.GetIO().MousePos.X - stripPos.X) / stripW * replay.TotalMs, 0, replay.TotalMs);
+        var sd = ImGui.GetWindowDrawList();
+        sd.AddRectFilled(stripPos, stripPos + new Vector2(stripW, stripH), ImGui.GetColorU32(new Vector4(0.08f, 0.08f, 0.1f, 1f)));
+        sd.AddRect(stripPos, stripPos + new Vector2(stripW, stripH), ImGui.GetColorU32(new Vector4(0.4f, 0.4f, 0.45f, 1f)));
+        foreach (var d in replay.Damages) {
+            var x = stripPos.X + (float)d.Ms / Math.Max(1, replay.TotalMs) * stripW;
+            var ta = all.FirstOrDefault(a => a.EntityId == d.TargetId);
+            var c = ta is { IsPlayer: true } ? new Vector4(1f, 0.2f, 0.2f, 1f) : new Vector4(1f, 0.7f, 0.2f, 0.8f);
+            sd.AddLine(new Vector2(x, stripPos.Y + 2), new Vector2(x, stripPos.Y + stripH - 2), ImGui.GetColorU32(c), d.Amount > 10000 ? 3f : 1.5f);
+        }
+        // scrub cursor
+        var cxp = stripPos.X + scrubMs / Math.Max(1, replay.TotalMs) * stripW;
+        sd.AddLine(new Vector2(cxp, stripPos.Y), new Vector2(cxp, stripPos.Y + stripH), ImGui.GetColorU32(new Vector4(0.3f, 0.8f, 1f, 1f)), 2f);
+        ImGui.SetCursorScreenPos(stripPos + new Vector2(0, stripH + 4));
+        ImGui.TextDisabled($"damage timeline ({replay.Damages.Count(d => d.Amount > 0):N0} hits) - click to scrub");
     }
 
     // buffs active on an actor at time ms: status packets (0x0175) + ActorControl gain(0x14)/lose(0x15)

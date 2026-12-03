@@ -30,6 +30,16 @@ public sealed class DatEvent {
     public string Kind = "";
 }
 
+/// <summary>One ActionEffect (0x034A) action: who cast what on whom for how much.</summary>
+public sealed class DatDamage {
+    public uint Ms;
+    public uint CasterId;
+    public uint TargetId;   // the segment's objectID field is the target
+    public ushort ActionId;
+    public uint Amount;     // u32@48 of the payload (0 for non-damaging actions)
+    public uint Flags;      // u32@44
+}
+
 /// <summary>One interpolated movement sample parsed from a PositionUpdate (0x03C2) segment.</summary>
 public sealed class DatPosSample {
     public uint Ms;
@@ -48,6 +58,7 @@ public sealed class DatReplay {
     public const ushort OpActorControl = 0x03A3;
     public const ushort OpPositionUpdate = 0x03C2;
     public const ushort OpStatusEffect = 0x0175;
+    public const ushort OpActionEffect = 0x034A; // S2C ActionEffect (single target) - verified on real .dat: caster=u32@0, actionId=u16@12, dmg=u32@48, segment oid=target
     public const ushort ActorControlDeath = 0x6;
 
     // Spawn packet payload offsets (identified from real .dat captures on build 14363655).
@@ -72,6 +83,8 @@ public sealed class DatReplay {
     public readonly Dictionary<uint, List<DatPosSample>> Tracks = new();
     /// <summary>All ActorControl (0x03A3) + status (0x0175) events, in file order.</summary>
     public readonly List<DatEvent> Events = new();
+    /// <summary>Damage/heal actions from ActionEffect packets (0x034A), in file order.</summary>
+    public readonly List<DatDamage> Damages = new();
     /// <summary>Count per opcode across the whole data section (debug: identifies which opcodes a given .dat carries).</summary>
     public readonly Dictionary<ushort, int> OpcodeCounts = new();
 
@@ -156,15 +169,39 @@ public sealed class DatReplay {
                         break;
                     }
 
-                    // status effect packet: buff id u16 @+2 (decoded from captures)
+                    // status effect packet: status id u16 @+0 (decoded from real captures)
                     case OpStatusEffect when len >= 8:
                         replay.Events.Add(new DatEvent {
                             Ms = ms,
                             EntityId = oid,
-                            Category = BitConverter.ToUInt16(bytes, data + 2),
+                            Category = BitConverter.ToUInt16(bytes, data),
                             Kind = "status",
                         });
                         break;
+
+                    // ActionEffect (damage/heal): caster u32@0, actionId u16@12, flags u32@44,
+                    // amount u32@48; the segment objectID is the target (verified on real .dat)
+                    case OpActionEffect when len >= 56: {
+                        var dmg = new DatDamage {
+                            Ms = ms,
+                            CasterId = BitConverter.ToUInt32(bytes, data),
+                            TargetId = oid,
+                            ActionId = BitConverter.ToUInt16(bytes, data + 12),
+                            Flags = BitConverter.ToUInt32(bytes, data + 44),
+                            Amount = BitConverter.ToUInt32(bytes, data + 48),
+                        };
+                        replay.Damages.Add(dmg);
+                        replay.Events.Add(new DatEvent {
+                            Ms = ms,
+                            EntityId = oid,
+                            Category = dmg.ActionId,
+                            P1 = dmg.CasterId,
+                            P2 = dmg.Amount,
+                            P3 = dmg.Flags,
+                            Kind = "damage",
+                        });
+                        break;
+                    }
 
                     // PositionUpdate: u16 x,y,z @+6,+8,+10 with world = v/32.768 - 1000
                     // (decoded from real captures; heading u16 @+4 in 1/65536 turns).
