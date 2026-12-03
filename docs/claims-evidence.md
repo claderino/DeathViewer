@@ -82,11 +82,14 @@ value for territory 1164: `ui/map/z5d2/01/z5d201m_m` (from the user's dalamud.lo
 `FUN_1400b9a60` (xref at 0x1400bc62b / 0x1400bc68f). `sessionKey` @ 0x241BA90 is
 referenced from fns 0x1A4BDB0 and 0x1A4B7D0 (dv_sess.txt:2-9) — the cipher to RE next.
 
-## C10. Boot refusal string
+## C10. Boot refusal string + bypass
 `Unable to launch application. Launch using the ffxivboot.exe file.` at RVA 0x2149DF0,
 pointed to from the message table at 0x1428B47D8 (data), table consumed by fn 0x4BAA0
-(`D:\dv_bootmain.txt`). Conclusion: launching `ffxiv_dx11.exe` directly without boot
-args hits this; hence 2nd client = `ffxivboot.exe` **with** forwarded session args.
+(`D:\dv_bootmain.txt`). The same config reader (`FUN_1400b9a60`) that handles
+`LobbyHost01` also reads **`SkipBootupVercheck`** (string RVA 0x2133520, xref at
+0x1400BECC5) — setting `SkipBootupVercheck = 1` in ffxiv.cfg skips the bootup check, so
+the 2nd client can be launched as `ffxiv_dx11.exe` directly with forwarded session args
+(the plugin writes the key into ffxiv.cfg just for the launch and restores the file).
 
 ## C11. .dat file format + opcode offsets (from the user's own captures)
 Parser walk of `logs/FFXIV_0040002E936CA05A_001.dat` (62,712 B): magic `FFXIVREPLAY\0`,

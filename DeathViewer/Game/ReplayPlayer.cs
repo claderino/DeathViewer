@@ -135,7 +135,7 @@ public unsafe class ReplayPlayer : IDisposable {
     /// it then sets the in-playback bit, arms the segment reader and sets dataLoadType=7.
     /// We call it with param2=1 because param2=0 takes an early-return path.
     /// </summary>
-    private static unsafe bool PlayDirect() {
+    private unsafe bool PlayDirect() {
         var module = Common.ContentsReplayModule;
         if (module == null)
             return false;
@@ -149,7 +149,12 @@ public unsafe class ReplayPlayer : IDisposable {
             begin(modulePtr, 1);
             var openUi = Marshal.GetDelegateForFunctionPointer<OpenReplayUiDelegate>(ImageBase + 0xB367D0);
             openUi(0x7bc, 0, 0, 0, 0);
-            DvLog.Info($"playback: DIRECT beginPlayback done, controls=0x{module->playbackControls:X2} InPlayback={module->InPlayback}");
+            // beginPlayback only arms the reader (dataLoadType=7); the actual header/chapters
+            // must be in the module or playbackUpdate derefs empty buffers and crashes
+            // (observed: C0000005 at playbackUpdate+0xA5A via our detour)
+            if (module->InPlayback && selectedPath != null)
+                LoadReplay(selectedPath);
+            DvLog.Info($"playback: DIRECT beginPlayback done, controls=0x{module->playbackControls:X2} InPlayback={module->InPlayback} replayLoaded={loadedReplay != null}");
             return module->InPlayback;
         } catch (Exception e) {
             DvLog.Warn($"playback: direct beginPlayback failed: {e.Message}");
@@ -225,28 +230,37 @@ public unsafe class ReplayPlayer : IDisposable {
             }
 
             var gameDir = Path.GetDirectoryName(exe)!;
-            // ffxiv_dx11.exe refuses direct launches ("Unable to launch application. Launch
-            // using the ffxivboot.exe file") - that check fires when the game exe is started
-            // without boot. So the supported path is ffxivboot.exe WITH the session args
-            // forwarded (boot then execs the game). boot with NO args opens the launcher
-            // window instead, which is what happened before.
+            // Direct ffxiv_dx11.exe launches hit the boot check ("launch using ffxivboot.exe"),
+            // but the game's config reader (exe+0xB9A60) honors SkipBootupVercheck in
+            // ffxiv.cfg, which skips exactly that check. The running client already read its
+            // config, so we can safely add the key just for the new process and restore the
+            // file right after.
             var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1)
                 .Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
-            var bootExe = Path.GetFullPath(Path.Combine(gameDir, "..", "boot", "ffxivboot.exe"));
-            if (File.Exists(bootExe)) {
-                var psi = new System.Diagnostics.ProcessStartInfo(bootExe, args) {
-                    UseShellExecute = true,
-                    WorkingDirectory = Path.GetDirectoryName(bootExe),
-                };
-                System.Diagnostics.Process.Start(psi);
-                DvLog.Info($"launched second client via {bootExe} args='{args}'");
-            } else {
+            var cfgPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                "My Games", "FINAL FANTASY XIV - A Realm Reborn", "ffxiv.cfg");
+            string? cfgBackup = null;
+            try {
+                if (File.Exists(cfgPath)) {
+                    cfgBackup = File.ReadAllText(cfgPath);
+                    if (!cfgBackup.Contains("SkipBootupVercheck"))
+                        File.WriteAllText(cfgPath, cfgBackup + "\nSkipBootupVercheck = 1\n");
+                }
+            } catch (Exception e) {
+                DvLog.Warn($"could not set SkipBootupVercheck in ffxiv.cfg: {e.Message}");
+            }
+            try {
                 var psi = new System.Diagnostics.ProcessStartInfo(exe, args) {
                     UseShellExecute = true,
                     WorkingDirectory = gameDir,
                 };
                 System.Diagnostics.Process.Start(psi);
-                DvLog.Info($"launched second client via {exe} args='{args}' (boot exe missing - may hit the boot check)");
+                DvLog.Info($"launched second client via {exe} args='{args}' (SkipBootupVercheck=1)");
+            } finally {
+                try {
+                    if (cfgBackup != null)
+                        File.WriteAllText(cfgPath, cfgBackup);
+                } catch { }
             }
 
             Service.ChatGui.Print("[DeathViewer] Second game client launched with the replay staged as slot 1 - log in there and open Main Menu -> Duty Replay. (Your current slot-1 replay was backed up to .DeathViewerBak)");
