@@ -13,6 +13,12 @@ public sealed class DatActor {
     public uint? DeathMs;
 }
 
+/// <summary>One interpolated movement sample parsed from a PositionUpdate (0x03C2) segment.</summary>
+public sealed class DatPosSample {
+    public uint Ms;
+    public float X, Y, Z, Rot;
+}
+
 /// <summary>
 /// Lightweight parser for ARR-style .dat replay files: walks the data segments and
 /// extracts actor spawns (PlayerSpawn 0x00D1 / NpcSpawn 0x012C) and deaths
@@ -23,6 +29,7 @@ public sealed class DatReplay {
     public const ushort OpPlayerSpawn = 0x00D1;
     public const ushort OpNpcSpawn = 0x012C;
     public const ushort OpActorControl = 0x03A3;
+    public const ushort OpPositionUpdate = 0x03C2;
     public const ushort ActorControlDeath = 0x6;
 
     // Spawn packet payload offsets (identified from real .dat captures on build 14363655).
@@ -39,6 +46,8 @@ public sealed class DatReplay {
     public uint GameBuild;
     public readonly List<DatActor> Actors = new();
     public readonly List<(uint ms, uint entityId)> Deaths = new();
+    /// <summary>Per-actor movement tracks from PositionUpdate (0x03C2) segments, sorted by ms.</summary>
+    public readonly Dictionary<uint, List<DatPosSample>> Tracks = new();
 
     public static DatReplay? Load(string path) {
         try {
@@ -99,6 +108,23 @@ public sealed class DatReplay {
                         if (actors.TryGetValue(oid, out var dead))
                             dead.DeathMs = ms;
                         break;
+
+                    // PositionUpdate: u16 x,y,z @+6,+8,+10 with world = v/32.768 - 1000
+                    // (decoded from real captures; heading u16 @+4 in 1/65536 turns).
+                    case OpPositionUpdate when len >= 16: {
+                        if (!replay.Tracks.TryGetValue(oid, out var track)) {
+                            track = new List<DatPosSample>();
+                            replay.Tracks[oid] = track;
+                        }
+                        track.Add(new DatPosSample {
+                            Ms = ms,
+                            X = BitConverter.ToUInt16(bytes, data + 6) / 32768f - 1000f,
+                            Y = BitConverter.ToUInt16(bytes, data + 8) / 32768f - 1000f,
+                            Z = BitConverter.ToUInt16(bytes, data + 10) / 32768f - 1000f,
+                            Rot = BitConverter.ToUInt16(bytes, data + 4) * (MathF.PI * 2f / 65536f),
+                        });
+                        break;
+                    }
                 }
 
                 p = data + len;
@@ -110,6 +136,29 @@ public sealed class DatReplay {
             DvLog.Error(e, $"failed to parse .dat {path}");
             return null;
         }
+    }
+
+    /// <summary>Interpolated world position of an actor at <paramref name="ms"/>; falls back to spawn pos.</summary>
+    public (float x, float y, float z, float rot)? GetPosAt(uint entityId, uint ms) {
+        if (Tracks.TryGetValue(entityId, out var track) && track.Count > 0) {
+            if (ms <= track[0].Ms)
+                return (track[0].X, track[0].Y, track[0].Z, track[0].Rot);
+            var last = track[^1];
+            if (ms >= last.Ms)
+                return (last.X, last.Y, last.Z, last.Rot);
+            // binary search for the surrounding samples
+            var lo = 0; var hi = track.Count - 1;
+            while (hi - lo > 1) {
+                var mid = (lo + hi) / 2;
+                if (track[mid].Ms <= ms) lo = mid; else hi = mid;
+            }
+            var a = track[lo]; var b = track[hi];
+            var t = (ms - a.Ms) / (float)Math.Max(1, b.Ms - a.Ms);
+            return (a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t, a.Z + (b.Z - a.Z) * t, a.Rot + (b.Rot - a.Rot) * t);
+        }
+        if (Actors.FirstOrDefault(a => a.EntityId == entityId) is { } actor)
+            return (actor.X, actor.Y, actor.Z, 0f);
+        return null;
     }
 
     private static string ReadCString(byte[] bytes, int off, int max) {

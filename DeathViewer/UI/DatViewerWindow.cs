@@ -18,6 +18,7 @@ public unsafe class DatViewerWindow : Window {
     private float speed = 1f;
     private bool view3D;
     private float yaw = 0.6f, pitch = 0.9f, dist = 60f;
+    private uint followId;
     private Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap? mapBg;
     private Lumina.Excel.Sheets.Map? mapRow;
     private uint pendingMapTerritory;
@@ -35,6 +36,7 @@ public unsafe class DatViewerWindow : Window {
         replay = DatReplay.Load(path);
         scrubMs = 0;
         playing = replay != null;
+        followId = 0;
         IsOpen = true;
         mapBg = null;
         mapRow = null;
@@ -143,6 +145,22 @@ public unsafe class DatViewerWindow : Window {
         if (ImGui.SliderFloat("##scrub", ref scrub, 0, Math.Max(1, replay.TotalMs), "%.1fs"))
             playing = false;
         scrubMs = scrub;
+
+        // party list parsed from the .dat: click to swing the 3D camera to that player
+        var players = replay.Actors.Where(a => a.IsPlayer).ToList();
+        if (players.Count > 0) {
+            ImGui.TextDisabled("Camera focus:");
+            ImGui.SameLine();
+            if (ImGui.Button("Free##follow"))
+                followId = 0;
+            foreach (var p in players) {
+                ImGui.SameLine();
+                ImGui.PushID((int)p.EntityId);
+                if (ImGui.Button($"🎥 {p.Name}##follow"))
+                    followId = followId == p.EntityId ? 0u : p.EntityId;
+                ImGui.PopID();
+            }
+        }
         if (playing) {
             scrubMs += ImGui.GetIO().DeltaTime * 1000f * speed;
             if (scrubMs >= replay.TotalMs) {
@@ -159,6 +177,11 @@ public unsafe class DatViewerWindow : Window {
 
     // Simple software 3D projection: orbit camera looking at the fight's center,
     // ground plane grid, actors as poles with a head marker + name label.
+    private (float x, float y, float z) PosOf(DatActor a) {
+        var p = replay!.GetPosAt(a.EntityId, (uint)Math.Max(0, scrubMs));
+        return p.HasValue ? (p.Value.x, p.Value.y, p.Value.z) : (a.X, a.Y, a.Z);
+    }
+
     private void DrawCanvas3D() {
         var actors = replay!.Actors.Where(a => a.SpawnMs <= scrubMs).ToList();
         var all = replay.Actors;
@@ -167,10 +190,18 @@ public unsafe class DatViewerWindow : Window {
             return;
         }
 
-        var cx = (all.Min(a => a.X) + all.Max(a => a.X)) / 2f;
-        var cz = (all.Min(a => a.Z) + all.Max(a => a.Z)) / 2f;
-        var cy = (all.Min(a => a.Y) + all.Max(a => a.Y)) / 2f;
+        // camera center: followed player if selected, else fight bbox center
+        float cx, cy, cz;
         var span = Math.Max(Math.Max(all.Max(a => a.X) - all.Min(a => a.X), all.Max(a => a.Z) - all.Min(a => a.Z)), 20f);
+        if (followId != 0 && all.FirstOrDefault(a => a.EntityId == followId) is { } fa) {
+            var fp = PosOf(fa);
+            cx = fp.x; cy = fp.y; cz = fp.z;
+            span = Math.Max(span, 30f);
+        } else {
+            cx = (all.Min(a => a.X) + all.Max(a => a.X)) / 2f;
+            cz = (all.Min(a => a.Z) + all.Max(a => a.Z)) / 2f;
+            cy = (all.Min(a => a.Y) + all.Max(a => a.Y)) / 2f;
+        }
 
         var avail = ImGui.GetContentRegionAvail();
         var size = new Vector2(Math.Max(100, avail.X), Math.Min(560, Math.Max(260, avail.Y - 8)));
@@ -247,20 +278,23 @@ public unsafe class DatViewerWindow : Window {
             var a = all.FirstOrDefault(x => x.EntityId == oid);
             if (a == null)
                 continue;
-            var p = Project(a.X, a.Y, a.Z);
+            var dp = PosOf(a);
+            var p = Project(dp.x, dp.y, dp.z);
             if (p is not { } pp)
                 continue;
             draw.AddLine(pp + new Vector2(-7, -7), pp + new Vector2(7, 7), ImGui.GetColorU32(new Vector4(1f, 0.15f, 0.15f, 1f)), 2.5f);
             draw.AddLine(pp + new Vector2(-7, 7), pp + new Vector2(7, -7), ImGui.GetColorU32(new Vector4(1f, 0.15f, 0.15f, 1f)), 2.5f);
         }
 
-        // actors: pole from ground to actor height + head dot + name
+        // actors: pole from ground to actor height + head dot + name (at their live position)
         foreach (var a in actors) {
-            var baseP = Project(a.X, cy - 10f, a.Z);
-            var headP = Project(a.X, a.Y + 2f, a.Z);
+            var ap = PosOf(a);
+            var baseP = Project(ap.x, cy - 10f, ap.z);
+            var headP = Project(ap.x, ap.y + 2f, ap.z);
             if (headP is not { } hp)
                 continue;
             var dead = a.DeathMs is { } dm && dm <= scrubMs;
+            var followed = a.EntityId == followId;
             var color = dead
                 ? new Vector4(0.95f, 0.2f, 0.2f, 1f)
                 : a.IsPlayer
@@ -269,13 +303,15 @@ public unsafe class DatViewerWindow : Window {
             if (baseP is { } bp)
                 draw.AddLine(bp, hp, ImGui.GetColorU32(new Vector4(color.X, color.Y, color.Z, 0.5f)), 2f);
             draw.AddCircleFilled(hp, a.IsPlayer ? 6f : 7f, ImGui.GetColorU32(color));
-            draw.AddCircle(hp, a.IsPlayer ? 6f : 7f, ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
+            draw.AddCircle(hp, followed ? 10f : (a.IsPlayer ? 6f : 7f), ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
+            if (followed)
+                draw.AddCircle(hp, 10f, ImGui.GetColorU32(new Vector4(0.2f, 1f, 0.4f, 1f)), 2f);
             var ls = ImGui.CalcTextSize(a.Name);
             draw.AddText(hp + new Vector2(8, -ls.Y), ImGui.GetColorU32(color), a.Name);
         }
 
         ImGui.SetCursorScreenPos(tl + new Vector2(0, size.Y + 4));
-        ImGui.TextDisabled($"t={scrubMs / 1000f:F1}s / {replay.TotalMs / 1000f:F1}s - 3D view (drag yaw/pitch/dist; actors at spawn positions)");
+        ImGui.TextDisabled($"t={scrubMs / 1000f:F1}s / {replay.TotalMs / 1000f:F1}s - 3D view (drag yaw/pitch/dist; actors move from 0x03C2 position packets{(followId != 0 ? "; following " + (replay.Actors.FirstOrDefault(a => a.EntityId == followId)?.Name ?? "?") : "")})");
     }
 
     private static (float X, float Y, float Z) Norm(float x, float y, float z) {
@@ -328,18 +364,21 @@ public unsafe class DatViewerWindow : Window {
                 continue;
             if (replay.Actors.FirstOrDefault(a => a.EntityId == oid) is not { } a)
                 continue;
-            var p = Map(a.X, a.Z);
+            var dpos = PosOf(a);
+            var p = Map(dpos.x, dpos.z);
             draw.AddLine(p + new Vector2(-7, -7), p + new Vector2(7, 7), ImGui.GetColorU32(new Vector4(1f, 0.15f, 0.15f, 1f)), 2.5f);
             draw.AddLine(p + new Vector2(-7, 7), p + new Vector2(7, -7), ImGui.GetColorU32(new Vector4(1f, 0.15f, 0.15f, 1f)), 2.5f);
             draw.AddText(p + new Vector2(9, -7), ImGui.GetColorU32(new Vector4(1f, 0.3f, 0.3f, 1f)), $"{a.Name} died {ms / 1000f:F1}s");
         }
 
-        // actors visible from their spawn time
+        // actors visible from their spawn time, drawn at their live interpolated position
         foreach (var a in actors) {
             if (a.SpawnMs > scrubMs)
                 continue;
-            var p = Map(a.X, a.Z);
+            var ap = PosOf(a);
+            var p = Map(ap.x, ap.z);
             var dead = a.DeathMs is { } dm && dm <= scrubMs;
+            var followed = a.EntityId == followId;
             var color = dead
                 ? new Vector4(0.95f, 0.2f, 0.2f, 1f)
                 : a.IsPlayer
@@ -352,6 +391,8 @@ public unsafe class DatViewerWindow : Window {
                 draw.AddRectFilled(p - new Vector2(6, 6), p + new Vector2(6, 6), ImGui.GetColorU32(color));
                 draw.AddRect(p - new Vector2(6, 6), p + new Vector2(6, 6), ImGui.GetColorU32(new Vector4(0, 0, 0, 0.8f)));
             }
+            if (followed)
+                draw.AddCircle(p, 10f, ImGui.GetColorU32(new Vector4(0.2f, 1f, 0.4f, 1f)), 2f);
 
             var labelSize = ImGui.CalcTextSize(a.Name);
             draw.AddText(p + new Vector2(8, -labelSize.Y / 2), ImGui.GetColorU32(color), a.Name);
