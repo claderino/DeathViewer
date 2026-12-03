@@ -314,6 +314,11 @@ public sealed class FakeServer : IDisposable {
                     i++; // skip the value token too
                     continue;
                 }
+                // The launcher passes the session ticket as a raw '//**sqexNNNN...**//' arg;
+                // forwarding it to the boot stub crashed it (0xC0000005, iteration-3 log).
+                // The fake lobby doesn't validate tickets, so drop it and pass a dummy.
+                if (a.StartsWith("//**", StringComparison.Ordinal))
+                    continue;
                 forwarded.Add(a.Contains(' ') ? $"\"{a}\"" : a);
             }
             var args = string.Join(" ", forwarded);
@@ -327,7 +332,7 @@ public sealed class FakeServer : IDisposable {
             var boot64 = Path.Combine(bootDir, "ffxivboot64.exe");
             var boot32 = Path.Combine(bootDir, "ffxivboot.exe");
             var launchExe = File.Exists(boot64) ? boot64 : File.Exists(boot32) ? boot32 : exe;
-            var finalArgs = $"{args} -userpath=\"{userDir}\"".Trim();
+            var finalArgs = $"{args} -userpath=\"{userDir}\" \"//**sqex0003DeathViewerOfflineTicket**//\"".Trim();
             var psi = new System.Diagnostics.ProcessStartInfo(launchExe, finalArgs) {
                 UseShellExecute = true,
                 WorkingDirectory = Path.GetDirectoryName(launchExe),
