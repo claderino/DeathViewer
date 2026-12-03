@@ -10,7 +10,7 @@ namespace DeathViewer.UI;
 /// top-down view of the fight (players/enemies, deaths) on an ImGui canvas. Runs entirely
 /// inside the plugin - no login, no zone change, works while inside a live duty.
 /// </summary>
-public class DatViewerWindow : Window {
+public unsafe class DatViewerWindow : Window {
     private readonly Plugin plugin;
     private DatReplay? replay;
     private float scrubMs;
@@ -18,6 +18,8 @@ public class DatViewerWindow : Window {
     private float speed = 1f;
     private bool view3D;
     private float yaw = 0.6f, pitch = 0.9f, dist = 60f;
+    private Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap? mapBg;
+    private Lumina.Excel.Sheets.Map? mapRow;
 
     public DatViewerWindow(Plugin plugin) : base("DeathViewer .dat replay###deathviewerDatViewer") {
         this.plugin = plugin;
@@ -32,8 +34,34 @@ public class DatViewerWindow : Window {
         scrubMs = 0;
         playing = replay != null;
         IsOpen = true;
-        if (replay == null)
+        mapBg = null;
+        mapRow = null;
+        if (replay == null) {
             Service.ChatGui.PrintError($"[DeathViewer] Could not parse {path}");
+            return;
+        }
+
+        // Texture the 3D ground plane with the game's own map image for this territory.
+        // The game builds map texture paths at runtime; AgentMap.CurrentMapBgPath is the
+        // authoritative path for the map currently loaded (i.e. when we are inside the
+        // duty this replay is from). The running game has all sqpack assets, so the
+        // texture loads via TextureProvider without any files being copied.
+        try {
+            var cfc = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.ContentFinderCondition>().GetRowOrDefault(replay.ContentId);
+            var territory = cfc?.TerritoryType.RowId ?? 0;
+            if (territory != 0 && territory == Service.ClientState.TerritoryType) {
+                mapRow = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>()
+                    .GetRowOrDefault(territory)?.Map.Value;
+                var agentMap = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentMap.Instance();
+                var bgPath = agentMap != null ? agentMap->CurrentMapBgPath.ToString() : "";
+                if (!string.IsNullOrEmpty(bgPath)) {
+                    mapBg = Service.TextureProvider.GetFromGame(bgPath).GetWrapOrDefault();
+                    DvLog.Info($"dat viewer: map background '{bgPath}' loaded for territory {territory}");
+                }
+            }
+        } catch (Exception e) {
+            DvLog.Warn($"dat viewer: map background unavailable ({e.Message}) - using plain grid");
+        }
     }
 
     public override void Draw() {
@@ -135,16 +163,35 @@ public class DatViewerWindow : Window {
             return new Vector2(sx, sy);
         }
 
-        // ground grid
+        // ground plane: the game's map image if available, else a plain grid
+        var groundY = cy - 10f;
+        if (mapBg != null && mapRow is { } mr) {
+            // map image is 2048px; world->pixel: px = 1024 + (x + OffsetX) * SizeFactor/100
+            var scale = Math.Max(1u, mr.SizeFactor);
+            float WorldAtPx(float px, int offset) => (px - 1024f) * 100f / scale - offset;
+            var x0 = WorldAtPx(0, mr.OffsetX);
+            var x1 = WorldAtPx(2048, mr.OffsetX);
+            var z0 = WorldAtPx(0, mr.OffsetY);
+            var z1 = WorldAtPx(2048, mr.OffsetY);
+            var c1 = Project(x0, groundY, z0);
+            var c2 = Project(x1, groundY, z0);
+            var c3 = Project(x1, groundY, z1);
+            var c4 = Project(x0, groundY, z1);
+            if (c1 is { } q1 && c2 is { } q2 && c3 is { } q3 && c4 is { } q4)
+                draw.AddImageQuad(mapBg.Handle, q1, q2, q3, q4,
+                    new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1),
+                    ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.9f)));
+        }
+
         var grid = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.07f));
         var half = span * 0.7f;
         for (var g = -half; g <= half; g += 10f) {
-            var a1 = Project(cx + g, cy - 10f, cz - half);
-            var a2 = Project(cx + g, cy - 10f, cz + half);
+            var a1 = Project(cx + g, groundY, cz - half);
+            var a2 = Project(cx + g, groundY, cz + half);
             if (a1 is { } p1 && a2 is { } p2)
                 draw.AddLine(p1, p2, grid);
-            var b1 = Project(cx - half, cy - 10f, cz + g);
-            var b2 = Project(cx + half, cy - 10f, cz + g);
+            var b1 = Project(cx - half, groundY, cz + g);
+            var b2 = Project(cx + half, groundY, cz + g);
             if (b1 is { } p3 && b2 is { } p4)
                 draw.AddLine(p3, p4, grid);
         }
