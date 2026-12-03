@@ -396,6 +396,20 @@ public unsafe class DatViewerWindow : Window {
                 draw.AddLine(p3, p4, grid);
         }
 
+        // tethers (ActorControl 0x23: oid -- P1) between live actors
+        foreach (var e in replay.Events) {
+            if (e.Ms > scrubMs || e.Kind != "actorctl" || e.Category != 0x23)
+                continue;
+            var a1 = all.FirstOrDefault(x => x.EntityId == e.EntityId);
+            var a2 = all.FirstOrDefault(x => x.EntityId == e.P1);
+            if (a1 == null || a2 == null)
+                continue;
+            var p1 = Project(PosOf(a1).x, PosOf(a1).y + 1f, PosOf(a1).z);
+            var p2 = Project(PosOf(a2).x, PosOf(a2).y + 1f, PosOf(a2).z);
+            if (p1 is { } q1 && p2 is { } q2)
+                draw.AddLine(q1, q2, ImGui.GetColorU32(new Vector4(0.9f, 0.6f, 1f, 0.9f)), 2f);
+        }
+
         // death markers
         foreach (var (ms, oid) in replay.Deaths) {
             if (ms > scrubMs)
@@ -438,10 +452,54 @@ public unsafe class DatViewerWindow : Window {
                 draw.AddCircle(hp, 10f, ImGui.GetColorU32(new Vector4(0.2f, 1f, 0.4f, 1f)), 2f);
             var ls = ImGui.CalcTextSize(a.Name);
             draw.AddText(hp + new Vector2(8, -ls.Y), ImGui.GetColorU32(color), a.Name);
+
+            // buffs/debuffs active on this actor at the scrub time (from status packets + ActorControl gain/lose)
+            var buffs = ActiveBuffs(a.EntityId, scrubMs);
+            var bx = hp.X - (buffs.Count * 18f) / 2f;
+            foreach (var (sid, _) in buffs) {
+                if (ActorVisuals.GetStatusIcon(sid) is { } sw) {
+                    draw.AddImage(sw.Handle, new Vector2(bx, hp.Y - 26), new Vector2(bx + 16, hp.Y - 10));
+                    bx += 18f;
+                }
+            }
+            // target ring (ActorControl 0x22)
+            var tgt = ActiveTarget(a.EntityId, scrubMs);
+            if (tgt != 0 && all.FirstOrDefault(x => x.EntityId == tgt) is { } ta) {
+                if (Project(PosOf(ta).x, PosOf(ta).y + 2.5f, PosOf(ta).z) is { } tp)
+                    draw.AddCircle(tp, 12f, ImGui.GetColorU32(new Vector4(1f, 0.8f, 0.2f, 1f)), 2f);
+            }
         }
 
         ImGui.SetCursorScreenPos(tl + new Vector2(0, size.Y + 4));
         ImGui.TextDisabled($"t={scrubMs / 1000f:F1}s / {replay.TotalMs / 1000f:F1}s - 3D view (drag yaw/pitch/dist; actors move from 0x03C2 position packets{(followId != 0 ? "; following " + (replay.Actors.FirstOrDefault(a => a.EntityId == followId)?.Name ?? "?") : "")})");
+    }
+
+    // buffs active on an actor at time ms: status packets (0x0175) + ActorControl gain(0x14)/lose(0x15)
+    private List<(uint statusId, uint sinceMs)> ActiveBuffs(uint entityId, float ms) {
+        var map = new Dictionary<uint, uint>();
+        foreach (var e in replay!.Events) {
+            if (e.Ms > ms)
+                break;
+            if (e.Kind == "status" && e.EntityId == entityId)
+                map[e.Category] = e.Ms;
+            else if (e.Kind == "actorctl" && e.EntityId == entityId) {
+                if (e.Category == 0x14) map[e.P1] = e.Ms;       // GainEffect
+                else if (e.Category == 0x15) map.Remove(e.P1); // LoseEffect
+            }
+        }
+        return map.Select(kv => (kv.Key, kv.Value)).ToList();
+    }
+
+    // current target of an actor (ActorControl 0x22 TargetIcon: P1 = target entity id)
+    private uint ActiveTarget(uint entityId, float ms) {
+        uint t = 0;
+        foreach (var e in replay!.Events) {
+            if (e.Ms > ms)
+                break;
+            if (e.Kind == "actorctl" && e.EntityId == entityId && e.Category == 0x22)
+                t = e.P1;
+        }
+        return t;
     }
 
     private static (float X, float Y, float Z) Norm(float x, float y, float z) {

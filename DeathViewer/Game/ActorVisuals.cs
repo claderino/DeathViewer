@@ -18,6 +18,44 @@ namespace DeathViewer.Game;
 public static class ActorVisuals {
     private static readonly Dictionary<uint, IDalamudTextureWrap?> jobIcons = new();
     private static readonly Dictionary<uint, IDalamudTextureWrap?> npcThumbs = new();
+    private static readonly Dictionary<uint, IDalamudTextureWrap?> statusIcons = new();
+    private static readonly Dictionary<uint, IDalamudTextureWrap?> actionIcons = new();
+
+    /// <summary>Status (buff/debuff) icon texture from sqpack ui/icon, or null.</summary>
+    public static IDalamudTextureWrap? GetStatusIcon(uint statusId) {
+        if (statusId == 0)
+            return null;
+        if (statusIcons.TryGetValue(statusId, out var cached))
+            return cached;
+        IDalamudTextureWrap? w = null;
+        try {
+            var icon = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Status>().GetRowOrDefault(statusId)?.Icon ?? 0;
+            if (icon != 0)
+                w = Service.TextureProvider.GetFromGame($"ui/icon/{icon / 1000:D3}/{icon:D6}.tex").GetWrapOrDefault();
+        } catch (Exception e) {
+            DvLog.Warn($"status icon {statusId} failed: {e.Message}");
+        }
+        statusIcons[statusId] = w;
+        return w;
+    }
+
+    /// <summary>Action (ability/spell) icon texture from sqpack ui/icon, or null.</summary>
+    public static IDalamudTextureWrap? GetActionIcon(uint actionId) {
+        if (actionId == 0)
+            return null;
+        if (actionIcons.TryGetValue(actionId, out var cached))
+            return cached;
+        IDalamudTextureWrap? w = null;
+        try {
+            var icon = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Action>().GetRowOrDefault(actionId)?.Icon ?? 0;
+            if (icon != 0)
+                w = Service.TextureProvider.GetFromGame($"ui/icon/{icon / 1000:D3}/{icon:D6}.tex").GetWrapOrDefault();
+        } catch (Exception e) {
+            DvLog.Warn($"action icon {actionId} failed: {e.Message}");
+        }
+        actionIcons[actionId] = w;
+        return w;
+    }
 
     /// <summary>Job icon texture for a ClassJob id, or null.</summary>
     public static IDalamudTextureWrap? GetJobIcon(byte job) {
