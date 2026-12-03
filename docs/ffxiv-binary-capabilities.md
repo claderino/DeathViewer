@@ -47,7 +47,10 @@ plugin resolves everything through Dalamud sig scanner / Hypostasis signatures).
   `totalMS` u32 @0x18, `displayedMS` @0x1C, `contentID` u16 @0x20, `info` u8 @0x28 (bit1 = up-to-date),
   `localCID` u64 @0x30, `replayLength` i32 @0x48.
 - `sizeof(Header) = 0x68`; `ChapterArray = 4 + 64*0xC = 0x304`; data segments start at **0x36C**.
-- Each `DataSegment`: u16 opcode, u16 dataLength, u32 ms, u32 objectID, then payload.
+- Each `DataSegment`: u16 opcode, u16 dataLength (**payload only** — stride = 12 + dataLength),
+  u32 ms, u32 objectID, then payload. Verified by walking real captures to exact EOF
+  (e.g. a 56 KB file = 1,285 segments; dominant op `0x03C2` ×1077 = movement updates,
+  `0x0175` ×41, `0x012C` ×12 NPC spawns, `0x00D1` player spawn, `0x03A3` actor control).
 - Relevant opcodes (build 14363655, from real captures):
   - `0x00D1` PlayerSpawn (664 B): position floats @+0x210 (x,y,z), name (32 B, null-term) @+0x252.
   - `0x012C` NpcSpawn (656 B): position floats @+0x200.
