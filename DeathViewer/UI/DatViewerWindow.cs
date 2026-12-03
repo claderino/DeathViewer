@@ -41,24 +41,45 @@ public unsafe class DatViewerWindow : Window {
             return;
         }
 
-        // Texture the 3D ground plane with the game's own map image for this territory.
-        // The game builds map texture paths at runtime; AgentMap.CurrentMapBgPath is the
-        // authoritative path for the map currently loaded (i.e. when we are inside the
-        // duty this replay is from). The running game has all sqpack assets, so the
-        // texture loads via TextureProvider without any files being copied.
+        // Texture the 3D ground plane with the game's own map image for the replay's
+        // territory. The game builds map texture paths at runtime (ui/map/%s/%s/%sm%s);
+        // we ask AgentMap to open the map for that territory (OpenMapByMapId), which sets
+        // CurrentMapBgPath, then read the path and load the texture via TextureProvider -
+        // the running game has the whole sqpack, no files need to be copied.
         try {
             var cfc = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.ContentFinderCondition>().GetRowOrDefault(replay.ContentId);
             var territory = cfc?.TerritoryType.RowId ?? 0;
-            if (territory != 0 && territory == Service.ClientState.TerritoryType) {
-                mapRow = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>()
-                    .GetRowOrDefault(territory)?.Map.Value;
-                var agentMap = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentMap.Instance();
-                var bgPath = agentMap != null ? agentMap->CurrentMapBgPath.ToString() : "";
-                if (!string.IsNullOrEmpty(bgPath)) {
-                    mapBg = Service.TextureProvider.GetFromGame(bgPath).GetWrapOrDefault();
-                    DvLog.Info($"dat viewer: map background '{bgPath}' loaded for territory {territory}");
-                }
+            if (territory == 0) {
+                DvLog.Warn($"dat viewer: no territory for content {replay.ContentId} - plain grid");
+                return;
             }
+
+            mapRow = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>()
+                .GetRowOrDefault(territory)?.Map.Value;
+            if (mapRow is not { } mr) {
+                DvLog.Warn($"dat viewer: no map row for territory {territory} - plain grid");
+                return;
+            }
+
+            var agentMap = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentMap.Instance();
+            if (agentMap == null) {
+                DvLog.Warn("dat viewer: AgentMap instance null - plain grid");
+                return;
+            }
+
+            agentMap->OpenMapByMapId(mr.RowId, territory);
+            var bgPath = agentMap->CurrentMapBgPath.ToString();
+            if (!string.IsNullOrEmpty(bgPath)) {
+                mapBg = Service.TextureProvider.GetFromGame(bgPath).GetWrapOrDefault();
+                DvLog.Info($"dat viewer: map background '{bgPath}' loaded for territory {territory} (content {replay.ContentId})");
+            } else {
+                DvLog.Warn("dat viewer: CurrentMapBgPath empty after OpenMapByMapId - plain grid");
+            }
+
+            // if the call opened the map window, hide it again
+            var mapAddon = Service.GameGui.GetAddonByName("Map");
+            if (mapAddon.Address != 0)
+                ((FFXIVClientStructs.FFXIV.Component.GUI.AtkUnitBase*)mapAddon.Address)->Hide(true, true, 0);
         } catch (Exception e) {
             DvLog.Warn($"dat viewer: map background unavailable ({e.Message}) - using plain grid");
         }
