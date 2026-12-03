@@ -293,8 +293,13 @@ public sealed class FakeServer : IDisposable {
             // Launch through ffxivboot (the game exe alone hits the boot check); boot
             // understands -userpath and execs the game with the forwarded session args.
             var gameDir = Path.GetDirectoryName(exe)!;
-            var bootExe = Path.GetFullPath(Path.Combine(gameDir, "..", "boot", "ffxivboot.exe"));
-            var launchExe = File.Exists(bootExe) ? bootExe : exe;
+            // The 64-bit game must be launched via the 64-bit boot stub (ffxivboot.exe is
+            // 32-bit, machine 0x14C; ffxivboot64.exe is 0x8664 - verified in pe_all.txt).
+            // Direct ffxiv_dx11.exe hits the boot check ("launch using ffxivboot.exe").
+            var bootDir = Path.GetFullPath(Path.Combine(gameDir, "..", "boot"));
+            var boot64 = Path.Combine(bootDir, "ffxivboot64.exe");
+            var boot32 = Path.Combine(bootDir, "ffxivboot.exe");
+            var launchExe = File.Exists(boot64) ? boot64 : File.Exists(boot32) ? boot32 : exe;
             var psi = new System.Diagnostics.ProcessStartInfo(launchExe, $"{args} -userpath=\"{userDir}\"".Trim()) {
                 UseShellExecute = true,
                 WorkingDirectory = Path.GetDirectoryName(launchExe),
