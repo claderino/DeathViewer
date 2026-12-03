@@ -248,10 +248,11 @@ public unsafe class ArrRecorder : IDisposable {
                 copiedFiles.Add(f);
                 var dest = Path.Combine(plugin.Config.OutputDirectory,
                     $"Replay_{Path.GetFileNameWithoutExtension(f)}_{File.GetLastWriteTime(f):yyyyMMdd-HHmmss}.dat");
-                if (File.Exists(dest))
-                    dest = Path.Combine(plugin.Config.OutputDirectory,
-                        $"Replay_{Path.GetFileNameWithoutExtension(f)}_{File.GetLastWriteTime(f):yyyyMMdd-HHmmss-ffff}.dat");
                 Directory.CreateDirectory(plugin.Config.OutputDirectory);
+                // find a non-existing destination (timestamp collisions happen on fast deaths)
+                for (var i = 0; File.Exists(dest); i++)
+                    dest = Path.Combine(plugin.Config.OutputDirectory,
+                        $"Replay_{Path.GetFileNameWithoutExtension(f)}_{File.GetLastWriteTime(f):yyyyMMdd-HHmmss}{(i > 0 ? $"-{i}" : "")}.dat");
                 File.Copy(f, dest, overwrite: false);
                 DvLog.Info($"DeathViewer: saved packet replay {dest}");
             }

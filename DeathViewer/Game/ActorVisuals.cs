@@ -47,14 +47,16 @@ public static class ActorVisuals {
         try {
             var gd = Service.DataManager.GameData;
             var model = modelField & 0xFFFF;
-            var body = (modelField >> 16) & 0xFF;
-            string[] candidates = {
-                $"chara/monster/m{model:D4}/obj/body/b{body:D4}/model/m{model:D4}.mdl",
-                $"chara/monster/m{model:D4}/obj/body/b0001/model/m{model:D4}.mdl",
-                $"chara/monster/m{model:D4}/model/m{model:D4}.mdl",
-            };
+            var bodies = new[] { (modelField >> 16) & 0xFF, (modelField >> 8) & 0xFF, 0u, 1u };
+            var candidates = bodies
+                .Select(b => $"chara/monster/m{model:D4}/obj/body/b{b:D4}/model/m{model:D4}.mdl")
+                .Concat(new[] { $"chara/monster/m{model:D4}/model/m{model:D4}.mdl" })
+                .Distinct()
+                .ToArray();
             MdlFile? mdl = null;
+            var tried = new List<string>();
             foreach (var c in candidates) {
+                tried.Add(c);
                 try {
                     mdl = gd.GetFile<MdlFile>(c);
                     if (mdl != null) {
@@ -63,6 +65,8 @@ public static class ActorVisuals {
                     }
                 } catch { /* try next candidate */ }
             }
+            if (mdl == null)
+                DvLog.Warn($"npc model {modelField:X8} not found; tried: {string.Join(" | ", tried)}");
             if (mdl != null)
                 w = Rasterize(new Lumina.Models.Models.Model(mdl, Lumina.Models.Models.Model.ModelLod.High, 1), 128);
         } catch (Exception e) {

@@ -50,15 +50,19 @@ public unsafe class DatViewerWindow : Window {
         // resolve NPC names from the BNpcName sheet (reads sqpack via Lumina - no game state needed)
         try {
             var bnpc = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.BNpcName>();
+            var dbg = replay.Actors.Where(a => !a.IsPlayer).Take(3)
+                .Select(a => $"{a.NameId}->{(bnpc?.GetRowOrDefault(a.NameId)?.Singular.ToString() ?? "<null>")}");
             foreach (var a in replay.Actors) {
                 if (a.IsPlayer || a.NameId == 0)
                     continue;
                 var row = bnpc?.GetRowOrDefault(a.NameId);
                 var n = row?.Singular.ToString();
+                if (string.IsNullOrWhiteSpace(n))
+                    n = row?.Plural.ToString();
                 if (!string.IsNullOrWhiteSpace(n))
                     a.Name = n;
             }
-            DvLog.Info($"dat viewer: resolved {replay.Actors.Count(a => !a.IsPlayer && !a.Name.StartsWith("NPC 0x"))} NPC names from BNpcName");
+            DvLog.Info($"dat viewer: resolved {replay.Actors.Count(a => !a.IsPlayer && !a.Name.StartsWith("NPC 0x"))} NPC names from BNpcName (sample: {string.Join(", ", dbg)})");
         } catch (Exception e) {
             DvLog.Warn($"dat viewer: BNpcName resolution failed: {e.Message}");
         }
@@ -113,8 +117,11 @@ public unsafe class DatViewerWindow : Window {
             if (agentMap == null)
                 return;
             var bgPath = agentMap->CurrentMapBgPath.ToString();
-            // the map has switched once the path changed to a non-empty ui/map path
-            if (!string.IsNullOrEmpty(bgPath) && bgPath != prevMapBgPath && bgPath.StartsWith("ui/map/", StringComparison.OrdinalIgnoreCase)) {
+            // accept any non-empty ui/map path - the path may be unchanged when the replay's
+            // territory is the zone we are already in, so waiting for a change never fires
+            if (!string.IsNullOrEmpty(bgPath) && bgPath.StartsWith("ui/map/", StringComparison.OrdinalIgnoreCase)) {
+                if (!bgPath.EndsWith(".tex", StringComparison.OrdinalIgnoreCase))
+                    bgPath += ".tex";
                 mapBg = Service.TextureProvider.GetFromGame(bgPath).GetWrapOrDefault();
                 pendingMapTerritory = 0;
                 DvLog.Info($"dat viewer: map background '{bgPath}' loaded (texture {(mapBg != null ? "ok" : "FAILED")})");

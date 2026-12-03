@@ -118,6 +118,41 @@ public unsafe class ReplayPlayer : IDisposable {
 
     private DateTime lastPlayRequest = DateTime.MinValue;
 
+    // Raw function pointers into ffxiv_dx11.exe for gate instrumentation (build 14363655,
+    // RVAs from Ghidra decomp of requestPlayback @ 0x849E80 / inner begin @ 0x8497a0).
+    private static nint ImageBase => System.Diagnostics.Process.GetCurrentProcess().MainModule!.BaseAddress;
+    private delegate nint ContentLookupDelegate(nint globalPlus, nint sheet, uint key); // 0x5F54B0
+    private delegate nint ContentRowLookupDelegate(uint contentId);                       // 0x83C820
+    private delegate nint GetUiModuleDelegate();                                          // 0xB7A9B0
+    private delegate byte UiIdleDelegate(nint ui);                                        // 0xB86BB0
+    private delegate int CurrentBuildDelegate(nint module);                               // 0x850460
+
+    private static string GateReport(nint modulePtr, ushort territory, ushort contentId) {
+        try {
+            var globalPlus = Marshal.ReadIntPtr(ImageBase + 0x290de90 + 0x2b40); // DAT_14290de90+0x2b40
+            var cl = Marshal.GetDelegateForFunctionPointer<ContentLookupDelegate>(ImageBase + 0x5F54B0);
+            string LookupDesc(uint key) {
+                var r = cl(globalPlus, 0x5e, key);
+                if (r == 0)
+                    return $"key {key}: null";
+                var inner = Marshal.ReadIntPtr(r);
+                if (inner == 0)
+                    return $"key {key}: *null";
+                return $"key {key}: entry 0x{inner:X} byte@+0x31={Marshal.ReadByte(inner + 0x31)}";
+            }
+            var cr = Marshal.GetDelegateForFunctionPointer<ContentRowLookupDelegate>(ImageBase + 0x83C820);
+            var ce = cr(contentId);
+            var contentDesc = ce == 0 ? $"content {contentId}: null" : $"content {contentId}: entry 0x{ce:X} byte@+0x7c={Marshal.ReadByte(ce + 0x7c)}";
+            var ui = Marshal.GetDelegateForFunctionPointer<GetUiModuleDelegate>(ImageBase + 0xB7A9B0)();
+            var idle = Marshal.GetDelegateForFunctionPointer<UiIdleDelegate>(ImageBase + 0xB86BB0)(ui);
+            var build = Marshal.GetDelegateForFunctionPointer<CurrentBuildDelegate>(ImageBase + 0x850460)(modulePtr);
+            var m = (ContentsReplayModule*)modulePtr;
+            return $"controls=0x{m->playbackControls:X2} dataLoadType={m->dataLoadType} | {LookupDesc(territory)} | {LookupDesc(contentId)} | {contentDesc} | uiIdle={idle} currentBuild={build}";
+        } catch (Exception e) {
+            return $"gate report failed: {e.Message}";
+        }
+    }
+
     /// <summary>
     /// Plays a .dat in a SEPARATE game client: copies the file into the game's replay folder
     /// as slot 0 for the current character (backing up any existing slot file) and launches a
@@ -147,24 +182,28 @@ public unsafe class ReplayPlayer : IDisposable {
             }
 
             var gameDir = Path.GetDirectoryName(exe)!;
-            // ffxiv_dx11.exe refuses direct launches ("launch using the ffxivboot.exe file") -
-            // prefer <root>\boot\ffxivboot.exe (boot/ is a SIBLING of game/, not inside it),
-            // otherwise reuse the current process's own command line (session ticket).
+            // Launch the game exe directly with the current session's command line forwarded
+            // (this is how the launcher itself starts the game after boot). ffxivboot.exe
+            // without boot args opens the launcher window instead of the game, so it is only
+            // a fallback.
+            var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1)
+                .Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
             var bootExe = Path.GetFullPath(Path.Combine(gameDir, "..", "boot", "ffxivboot.exe"));
-            if (File.Exists(bootExe)) {
+            if (!string.IsNullOrEmpty(args)) {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, args) {
+                    UseShellExecute = true,
+                    WorkingDirectory = gameDir,
+                });
+                DvLog.Info($"launched second client via {exe} with the current session args");
+            } else if (File.Exists(bootExe)) {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(bootExe) {
                     UseShellExecute = true,
                     WorkingDirectory = Path.GetDirectoryName(bootExe),
                 });
                 DvLog.Info($"launched second client via {bootExe}");
             } else {
-                var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1)
-                    .Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, args) {
-                    UseShellExecute = true,
-                    WorkingDirectory = gameDir,
-                });
-                DvLog.Info($"launched second client via {exe} with the current session args");
+                Service.ChatGui.PrintError("[DeathViewer] Could not launch a second client - start ffxiv_dx11.exe manually; the replay is staged as slot 1.");
+                return false;
             }
 
             Service.ChatGui.Print("[DeathViewer] Second game client launched with the replay staged as slot 1 - log in there and open Main Menu -> Duty Replay. (Your current slot-1 replay was backed up to .DeathViewerBak)");
@@ -262,11 +301,23 @@ public unsafe class ReplayPlayer : IDisposable {
             module->savedReplayHeaders[0] = selectedHeader;
 
             DvLog.Info($"playback: forced invoke (territory={territoryId}, content={selectedHeader.contentID}, status was 0x{savedStatus:X2})");
+            DvLog.Info($"playback: gates: {GateReport((nint)module, module->initZonePacket.territoryType, selectedHeader.contentID)}");
             var ret = ContentsReplayModule.requestPlayback.Invoke(module, 0);
             DvLog.Info($"playback: requestPlayback pass 1 -> {ret}, InPlayback={module->InPlayback}");
             if (!ret)
                 ret = ContentsReplayModule.requestPlayback.Invoke(module, 0); // pass 2: agent 0x56 now exists
             DvLog.Info($"playback: requestPlayback pass 2 -> {ret}, InPlayback={module->InPlayback}");
+
+            // Adaptive retry: if the outer content lookup is keyed by the content id rather
+            // than the territory (sheet 0x5e), point the initZonePacket key at the content id.
+            if (!ret && territoryId != 0 && selectedHeader.contentID != territoryId) {
+                module->initZonePacket.territoryType = selectedHeader.contentID;
+                DvLog.Info($"playback: gates with content-as-key: {GateReport((nint)module, selectedHeader.contentID, selectedHeader.contentID)}");
+                ret = ContentsReplayModule.requestPlayback.Invoke(module, 0);
+                DvLog.Info($"playback: requestPlayback pass 3 (content-as-key) -> {ret}, InPlayback={module->InPlayback}");
+                if (!ret)
+                    module->initZonePacket.territoryType = (ushort)territoryId;
+            }
 
             if (!module->InPlayback) {
                 // refused - restore everything we touched
