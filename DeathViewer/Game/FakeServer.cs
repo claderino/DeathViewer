@@ -71,19 +71,89 @@ public sealed class FakeServer : IDisposable {
         }
     }
 
+    // The lobby connection is plain HTTP/1.1 over raw TCP (the game uses WinHTTP:
+    // WinHttpConnect/WinHttpOpenRequest/WinHttpSendRequest at exe+0x1CFACF0 with headers
+    // "User-Agent:FF14 CLIENT\r\nContent-Type:text/xml\n\rContent-Length:%d").
+    // The body is "//**sqexNNNN" + an XML document; responses are the same shape and are
+    // parsed into a flat tag->value map (lookup fn exe+0x1C62330). The login handler
+    // (exe+0x1A4BDB0, request type 1) reads return_code/return_status/sessionKey/lastaccess;
+    // the zone-assignment handler (exe+0x1A4CE70) reads zoneId/ticketId.
+    // RE evidence: D:/dv_lobbyproto*.txt, docs/fake-server-stub.md.
+    private string sessionKeyHex = NewSessionKey();
+
+    private static string NewSessionKey() {
+        var b = new byte[32];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(b);
+        return Convert.ToHexString(b);
+    }
+
+    private string BuildLobbyResponse(string cmd, string requestXml) {
+        // Flat-map XML parser: tag names are the keys, nesting does not matter.
+        // Include every key any lobby handler reads so one canned response satisfies all.
+        var xml =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+            "<response><head>" +
+            "<return_code>OK</return_code><return_status>OK</return_status>" +
+            "</head><params><item>" +
+            "<gamesession>DeathViewer</gamesession>" +
+            "<world>1</world><worldid>1</worldid>" +
+            "<characterid>1</characterid><characterId>1</characterId>" +
+            "<sessionid>DeathViewer</sessionid>" +
+            "<zoneId>1</zoneId><zoneid>1</zoneid>" +
+            $"<sessionKey>{sessionKeyHex}</sessionKey>" +
+            "<lastaccess>0</lastaccess>" +
+            "<ticketId>DeathViewer</ticketId>" +
+            "<lsb_id>1</lsb_id>" +
+            "</item></params></response>";
+        return cmd + xml;
+    }
+
     private async Task LobbySession(TcpClient client, CancellationToken ct) {
         using (client) {
             DvLog.Info($"[fake-lobby] connection from {client.Client.RemoteEndPoint}");
-            var buf = new byte[65536];
+            var stream = client.GetStream();
+            var buf = new List<byte>(65536);
+            var tmp = new byte[65536];
             try {
                 while (!ct.IsCancellationRequested) {
-                    var n = await client.GetStream().ReadAsync(buf, ct);
-                    if (n <= 0)
-                        break;
-                    DvLog.Info($"[fake-lobby] +{n}B: {Convert.ToHexString(buf.AsSpan(0, Math.Min(n, 96)))}");
-                    // TODO(next RE pass): parse the lobby login packet (ticket) and reply with
-                    // a zone assignment pointing at 127.0.0.1:ZonePort. Anchors: config reader
-                    // ffxiv_dx11.exe+0xB9A60 (LobbyHost01/LobbyPort01), sessionKey fns +0x1A4BDB0/+0x1A4B7D0.
+                    int headerEnd;
+                    while ((headerEnd = IndexOf(buf, "\r\n\r\n")) < 0) {
+                        var n = await stream.ReadAsync(tmp, ct);
+                        if (n <= 0) return;
+                        buf.AddRange(tmp.AsSpan(0, n));
+                        if (buf.Count > 1 << 20) return;
+                    }
+                    var headerText = System.Text.Encoding.ASCII.GetString(buf.ToArray(), 0, headerEnd);
+                    var lines = headerText.Split("\r\n");
+                    var requestLine = lines.Length > 0 ? lines[0] : "";
+                    var contentLength = 0;
+                    foreach (var line in lines)
+                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                            int.TryParse(line.Substring(15).Trim(), out contentLength);
+                    var bodyStart = headerEnd + 4;
+                    while (buf.Count < bodyStart + contentLength) {
+                        var n = await stream.ReadAsync(tmp, ct);
+                        if (n <= 0) break;
+                        buf.AddRange(tmp.AsSpan(0, n));
+                    }
+                    var body = System.Text.Encoding.UTF8.GetString(buf.ToArray(), bodyStart, Math.Min(contentLength, buf.Count - bodyStart));
+                    buf.RemoveRange(0, bodyStart + contentLength);
+
+                    // body = "//**sqexNNNN" + xml
+                    var cmd = "";
+                    var xml = body;
+                    if (body.StartsWith("//**") && body.Length > 10) {
+                        cmd = body.Substring(0, 10); // "//**sqexNNNN"
+                        xml = body.Substring(10);
+                    }
+                    DvLog.Info($"[fake-lobby] {requestLine} body[{body.Length}B] cmd={cmd} xml={Trunc(xml, 600)}");
+
+                    var respBody = System.Text.Encoding.UTF8.GetBytes(BuildLobbyResponse(cmd, xml));
+                    var respHead = System.Text.Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {respBody.Length}\r\nConnection: keep-alive\r\n\r\n");
+                    await stream.WriteAsync(respHead, ct);
+                    await stream.WriteAsync(respBody, ct);
+                    DvLog.Info($"[fake-lobby] replied 200 ({respBody.Length}B body) cmd={cmd} sessionKey={sessionKeyHex.Substring(0, 8)}…");
                 }
             } catch (Exception e) {
                 DvLog.Warn($"[fake-lobby] session ended: {e.Message}");
@@ -91,6 +161,19 @@ public sealed class FakeServer : IDisposable {
             DvLog.Info("[fake-lobby] closed");
         }
     }
+
+    private static int IndexOf(List<byte> buf, string pattern) {
+        var p = System.Text.Encoding.ASCII.GetBytes(pattern);
+        for (var i = 0; i + p.Length <= buf.Count; i++) {
+            var ok = true;
+            for (var j = 0; j < p.Length; j++)
+                if (buf[i + j] != p[j]) { ok = false; break; }
+            if (ok) return i;
+        }
+        return -1;
+    }
+
+    private static string Trunc(string s, int max) => s.Length <= max ? s : s.Substring(0, max) + "…";
 
     private async Task ZoneSession(TcpClient client, CancellationToken ct) {
         using (client) {
