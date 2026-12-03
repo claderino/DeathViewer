@@ -219,36 +219,85 @@ public unsafe class DatViewerWindow : Window {
             DrawCanvas();
 
         DrawEvents();
+        DrawDeathRecap();
+        DrawOpcodeHistogram();
     }
 
-    // ActorControl / status events around the scrub position
+    // ActorControl / status events around the scrub position; click an event to scrub to it
     private void DrawEvents() {
         if (replay!.Events.Count == 0)
             return;
         if (!ImGui.CollapsingHeader($"Events ({replay.Events.Count})##datevents"))
             return;
         var statusSheet = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Status>();
-        // events up to the scrub time, newest last, cap for display
         var upTo = replay.Events.Where(e => e.Ms <= scrubMs).ToList();
         var shown = upTo.Count > 14 ? upTo[^14..] : upTo;
         foreach (var e in shown) {
             var actor = replay.Actors.FirstOrDefault(a => a.EntityId == e.EntityId);
             var name = actor?.Name ?? $"0x{e.EntityId:X8}";
-            string desc;
-            if (e.Kind == "status") {
-                var sname = statusSheet?.GetRowOrDefault(e.Category)?.Name.ToString();
-                desc = $"buff {(string.IsNullOrWhiteSpace(sname) ? $"#{e.Category}" : sname)}";
-            } else {
-                desc = Enum.IsDefined(typeof(ActorControlCategory), (uint)e.Category)
-                    ? ((ActorControlCategory)e.Category).ToString()
-                    : $"cat {e.Category}";
-                if (e.Category == DatReplay.ActorControlDeath)
-                    desc = "💀 death";
-            }
-            ImGui.TextColored(new Vector4(0.9f, 0.85f, 0.5f, 1f), $"t={e.Ms / 1000f,7:F1}s");
+            var desc = DescribeEvent(e, statusSheet);
+            ImGui.PushID((int)e.Ms * 31 + (int)e.EntityId);
+            if (ImGui.SmallButton($"t={e.Ms / 1000f,7:F1}s##jump"))
+                scrubMs = e.Ms;
             ImGui.SameLine();
             ImGui.Text($"{name}: {desc}");
+            ImGui.PopID();
         }
+    }
+
+    private string DescribeEvent(DatEvent e, Lumina.Excel.ExcelSheet<Lumina.Excel.Sheets.Status>? statusSheet) {
+        if (e.Kind == "status") {
+            var sname = statusSheet?.GetRowOrDefault(e.Category)?.Name.ToString();
+            return $"buff {(string.IsNullOrWhiteSpace(sname) ? $"#{e.Category}" : sname)}";
+        }
+        var desc = Enum.IsDefined(typeof(ActorControlCategory), (uint)e.Category)
+            ? ((ActorControlCategory)e.Category).ToString()
+            : $"cat {e.Category}";
+        if (e.Category == DatReplay.ActorControlDeath)
+            desc = "💀 death";
+        else if (e.P1 != 0 || e.P2 != 0)
+            desc += $"  [{e.P1:X8} {e.P2:X8} {e.P3:X8} {e.P4:X8}]";
+        return desc;
+    }
+
+    // Death-recap style panel: for every death, the events in the 10s leading up to it
+    private void DrawDeathRecap() {
+        if (replay!.Deaths.Count == 0)
+            return;
+        if (!ImGui.CollapsingHeader($"Deaths ({replay.Deaths.Count}) - what happened before each##datdeaths"))
+            return;
+        var statusSheet = Service.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Status>();
+        foreach (var (ms, oid) in replay.Deaths) {
+            var actor = replay.Actors.FirstOrDefault(a => a.EntityId == oid);
+            var name = actor?.Name ?? $"0x{oid:X8}";
+            ImGui.PushID((int)ms * 7 + (int)oid);
+            if (ImGui.SmallButton($"▶ t={ms / 1000f:F1}s##deathjump"))
+                scrubMs = Math.Max(0, ms - 10000);
+            ImGui.SameLine();
+            ImGui.TextColored(new Vector4(1f, 0.3f, 0.3f, 1f), $"💀 {name} died at t={ms / 1000f:F1}s");
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Click ▶ to scrub to 10s before the death");
+            var window = replay.Events.Where(e => e.Ms > ms - 10000 && e.Ms <= ms).ToList();
+            if (ImGui.TreeNode($"{window.Count} events in the 10s before##deathwin{(int)ms}"))
+            {
+                foreach (var e in window.TakeLast(30)) {
+                    var src = replay.Actors.FirstOrDefault(a => a.EntityId == e.EntityId);
+                    ImGui.TextColored(new Vector4(0.9f, 0.85f, 0.5f, 1f), $"  t={(ms - e.Ms) / 1000f,6:F1}s ago");
+                    ImGui.SameLine();
+                    ImGui.Text($"{src?.Name ?? $"0x{e.EntityId:X8}"}: {DescribeEvent(e, statusSheet)}");
+                }
+                ImGui.TreePop();
+            }
+            ImGui.PopID();
+        }
+    }
+
+    // Opcode histogram of the loaded file (debug: identifies which packet types the .dat carries)
+    private void DrawOpcodeHistogram() {
+        if (!ImGui.CollapsingHeader("Opcode histogram (debug)##datops"))
+            return;
+        foreach (var (op, count) in replay!.OpcodeCounts.OrderByDescending(kv => kv.Value).Take(24))
+            ImGui.Text($"  0x{op:X4}  x{count}");
     }
 
     // Simple software 3D projection: orbit camera looking at the fight's center,

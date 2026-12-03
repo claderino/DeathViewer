@@ -72,6 +72,8 @@ public sealed class DatReplay {
     public readonly Dictionary<uint, List<DatPosSample>> Tracks = new();
     /// <summary>All ActorControl (0x03A3) + status (0x0175) events, in file order.</summary>
     public readonly List<DatEvent> Events = new();
+    /// <summary>Count per opcode across the whole data section (debug: identifies which opcodes a given .dat carries).</summary>
+    public readonly Dictionary<ushort, int> OpcodeCounts = new();
 
     public static DatReplay? Load(string path) {
         try {
@@ -98,6 +100,9 @@ public sealed class DatReplay {
                 if (len > 0x8000 || p + 12 + len > bytes.Length)
                     break;
                 var data = p + 12;
+
+                replay.OpcodeCounts.TryGetValue(opcode, out var oc);
+                replay.OpcodeCounts[opcode] = oc + 1;
 
                 switch (opcode) {
                     case OpPlayerSpawn when len >= PlayerSpawnNameOff + 32: {
