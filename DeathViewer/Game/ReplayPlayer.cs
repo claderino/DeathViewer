@@ -323,6 +323,10 @@ public unsafe class ReplayPlayer : IDisposable {
             var module = Common.ContentsReplayModule;
             if (module == null)
                 return false;
+            if (Service.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.BoundByDuty]) {
+                Service.ChatGui.PrintError("[DeathViewer] Native replay playback must be started OUTSIDE the duty (it zones you into the replay instance). While inside, use the 👁 View button for the standalone viewer instead.");
+                return false;
+            }
             var replay = ReadReplay(path);
             if (replay == null) {
                 Service.ChatGui.PrintError($"[DeathViewer] Could not read replay file: {path}");
@@ -358,6 +362,7 @@ public unsafe class ReplayPlayer : IDisposable {
             var savedStatus = module->status;
             var savedControls = module->playbackControls;
             var savedTerritory = module->initZonePacket.territoryType;
+            var savedCfc = module->initZonePacket.contentFinderCondition;
             var savedLoadType = module->dataLoadType;
             var prevHeader = module->savedReplayHeaders[0];
 
@@ -366,6 +371,7 @@ public unsafe class ReplayPlayer : IDisposable {
             module->playbackControls &= 0xF8; // clear low 3 bits
             if (territoryId != 0)
                 module->initZonePacket.territoryType = (ushort)territoryId;
+            module->initZonePacket.contentFinderCondition = selectedHeader.contentID;
             module->dataLoadType = 0;
             selectedHeader.info |= 1; // "up to date" bit required by the inner begin
             selectedHeader.localCID = Service.PlayerState.ContentId;
@@ -448,6 +454,7 @@ public unsafe class ReplayPlayer : IDisposable {
                     module->status = savedStatus;
                     module->playbackControls = savedControls;
                     module->initZonePacket.territoryType = savedTerritory;
+                    module->initZonePacket.contentFinderCondition = savedCfc;
                     module->dataLoadType = savedLoadType;
                     RestoreConditions(condFlags, savedFlags);
                 }
