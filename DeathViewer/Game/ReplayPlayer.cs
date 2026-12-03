@@ -63,7 +63,10 @@ public unsafe class ReplayPlayer : IDisposable {
             TryHook(ContentsReplayModule.playbackUpdate, PlaybackUpdateDetour, h => playbackUpdateHook = h);
 
             // Redirect the game's GetReplayDataSegment call to our hook (same trick as ARealmRecorded).
+            // Also a code patch - skipped in safe mode (playback still works, seeking is just slower).
             try {
+                if (Plugin.Instance?.Config.SafeMode == true)
+                    throw new Exception("safe mode: segment redirect patch disabled");
                 var address = Service.SigScanner.ScanModule("48 39 43 38 0F 83 ?? ?? ?? ?? 48 8B 4B 30");
                 var functionAddress = ContentsReplayModule.onLogin.Address;
                 getSegmentHook = Service.GameInteropProvider.HookFromAddress<ContentsReplayModule.GetReplayDataSegmentDelegate>(functionAddress, GetReplayDataSegmentDetour);
@@ -79,9 +82,14 @@ public unsafe class ReplayPlayer : IDisposable {
                 DvLog.Warn($"DeathViewer: GetReplayDataSegment redirect unavailable ({e.Message}) - seeking may be slow.");
             }
 
+            // Code patches are the main crash risk on a game build change (CFG enabled) - skip in safe mode.
+            if (Plugin.Instance?.Config.SafeMode == true)
+                DvLog.Info("safe mode: code patches disabled");
+            else {
             removeProcessingLimitPatch = TryPatch("41 FF C7 48 39 43 38", new byte?[] { 0x90, 0x90, 0x90 });
             removeProcessingLimitPatch2 = TryPatch("0F 87 ?? ?? ?? ?? 48 8B 0D ?? ?? ?? ?? 33 F6", new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
             forceFastForwardPatch = TryPatch("0F 83 ?? ?? ?? ?? 41 0F B7 46 02 4D 8D 46 0C", new byte?[] { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 });
+            }
 
             // Resolve displaySelectedDutyRecording (call target of the E8 pattern).
             try {
@@ -169,6 +177,12 @@ public unsafe class ReplayPlayer : IDisposable {
             // null/unaligned/absurd values (a bad deref here crashes the game with C0000005
             // inside ExdModule.GetRowBySheetIndexAndRowId).
             bool Sane(nint p) => p > 0x10000 && p < 0x0000_7FFF_FFFF_FFFFL;
+            // Safe struct reads first (always safe):
+            var m0 = (ContentsReplayModule*)modulePtr;
+            var fields = $"controls=0x{m0->playbackControls:X2} dataLoadType={m0->dataLoadType} status=0x{m0->status:X2}";
+            // Raw calls into game functions can native-crash on a wrong pointer - only in debug mode:
+            if (Plugin.Instance?.Config.DebugLogging != true)
+                return fields + " (raw gate calls skipped; enable debug logging for them)";
             if (!Sane(modulePtr))
                 return "gate report unavailable: bad module pointer";
             var globalPlus = Marshal.ReadIntPtr(modulePtr + 0x2b40);
@@ -194,8 +208,7 @@ public unsafe class ReplayPlayer : IDisposable {
             var ui = Marshal.GetDelegateForFunctionPointer<GetUiModuleDelegate>(ImageBase + 0xB7A9B0)();
             var idle = Marshal.GetDelegateForFunctionPointer<UiIdleDelegate>(ImageBase + 0xB86BB0)(ui);
             var build = Marshal.GetDelegateForFunctionPointer<CurrentBuildDelegate>(ImageBase + 0x850460)(modulePtr);
-            var m = (ContentsReplayModule*)modulePtr;
-            return $"controls=0x{m->playbackControls:X2} dataLoadType={m->dataLoadType} | {LookupDesc(territory)} | {LookupDesc(contentId)} | {contentDesc} | uiIdle={idle} currentBuild={build}";
+            return fields + $" | {LookupDesc(territory)} | {LookupDesc(contentId)} | {contentDesc} | uiIdle={idle} currentBuild={build}";
         } catch (Exception e) {
             return $"gate report failed: {e.Message}";
         }
@@ -348,6 +361,7 @@ public unsafe class ReplayPlayer : IDisposable {
             var savedLoadType = module->dataLoadType;
             var prevHeader = module->savedReplayHeaders[0];
 
+            try {
             module->status &= 0xFB;           // clear "saving packets" bit
             module->playbackControls &= 0xF8; // clear low 3 bits
             if (territoryId != 0)
@@ -425,15 +439,18 @@ public unsafe class ReplayPlayer : IDisposable {
             // (the header is already swapped into slot 0 at this point).
             if (!module->InPlayback)
                 PlayDirect();
-
-            if (!module->InPlayback) {
-                // refused - restore everything we touched
-                module->savedReplayHeaders[0] = prevHeader;
-                module->status = savedStatus;
-                module->playbackControls = savedControls;
-                module->initZonePacket.territoryType = savedTerritory;
-                module->dataLoadType = savedLoadType;
-                RestoreConditions(condFlags, savedFlags);
+            } finally {
+                // ALWAYS restore the module fields + condition flags if playback did not
+                // start - including on exception, otherwise we leave the game's replay
+                // module in a corrupted state (source of later crashes).
+                if (!module->InPlayback) {
+                    module->savedReplayHeaders[0] = prevHeader;
+                    module->status = savedStatus;
+                    module->playbackControls = savedControls;
+                    module->initZonePacket.territoryType = savedTerritory;
+                    module->dataLoadType = savedLoadType;
+                    RestoreConditions(condFlags, savedFlags);
+                }
             }
 
             DvLog.Info($"DeathViewer: playback requested for {path} (InPlayback={module->InPlayback})");

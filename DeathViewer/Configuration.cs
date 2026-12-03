@@ -54,5 +54,9 @@ public class Configuration : IPluginConfiguration {
     // --- Logging ---
     public bool DebugLogging { get; set; } = false;
 
+    /// <summary>When on, no code patches are applied (segment redirect / seek-limit NOPs) and no raw
+    /// game-function calls are made - safest against crashes on game build changes, at the cost of slower seeking.</summary>
+    public bool SafeMode { get; set; } = false;
+
     public void Save() => Service.PluginInterface.SavePluginConfig(this);
 }

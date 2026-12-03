@@ -200,6 +200,12 @@ public class ConfigWindow : Window {
                 DvLog.ApplyLevel();
             }
 
+            var safe = cfg.SafeMode;
+            if (ImGui.Checkbox("Safe mode (no code patches, no raw calls - use if the game crashes on a new patch)", ref safe)) {
+                cfg.SafeMode = safe;
+                cfg.Save();
+            }
+
             ImGui.TextWrapped("Logs are in the Dalamud log, tagged [DeathViewer]. Enable verbose logging, reproduce the issue, then share the log.");
             if (ImGui.Button("Open log window in-game (/xllog)"))
                 Service.CommandManager.ProcessCommand("/xllog");
