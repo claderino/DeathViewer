@@ -37,10 +37,15 @@ public sealed class ReplayScene {
     // caches
     private readonly Dictionary<uint, Mesh[]?> actorMeshes = new();
     private readonly Dictionary<string, SwTexture?> texCache = new();
+    private Mesh[]? levelMeshes;
+    private Vector3 levelOffset;
+    private bool levelReady;
 
     public uint TerritoryMapRowId;
     public string TerritoryBg = "";
     public string MapId = "";
+    /// <summary>Render the real dungeon level .mdl (bg/&lt;territoryBg&gt;.mdl) under the actors.</summary>
+    public bool RenderLevelBg = true;
 
     /// <summary>World Z of the ground plane (FFXIV Z is height). Defaults to the lowest actor.</summary>
     public float GroundZ;
@@ -87,10 +92,42 @@ public sealed class ReplayScene {
         return new Vector2(u, v);
     }
 
+    private void InitLevel() {
+        if (levelReady) return;
+        levelReady = true;
+        if (!RenderLevelBg || string.IsNullOrEmpty(TerritoryBg)) return;
+        try {
+            var path = $"bg/{TerritoryBg}.mdl";
+            levelMeshes = Assets.LoadMdl(path);
+            if (levelMeshes is not { Length: > 0 }) { levelMeshes = null; return; }
+            // center the level's plan bbox on the actors' plan center; rest its base on the ground
+            float mx0 = float.MaxValue, mx1 = float.MinValue, my0 = float.MaxValue, mz0 = float.MaxValue, mz1 = float.MinValue;
+            foreach (var m in levelMeshes)
+                foreach (var v in m.Verts) {
+                    mx0 = Math.Min(mx0, v.X); mx1 = Math.Max(mx1, v.X);
+                    my0 = Math.Min(my0, v.Y); mz0 = Math.Min(mz0, v.Z); mz1 = Math.Max(mz1, v.Z);
+                }
+            var aCx = Replay.Actors.Count > 0 ? Replay.Actors.Average(a => a.X) : 0f;
+            var aCy = Replay.Actors.Count > 0 ? Replay.Actors.Average(a => a.Y) : 0f;
+            // level mdl is Y-up like render space: model X = plan X, model Z = plan Y(ground), model Y = height
+            levelOffset = new Vector3(aCx - (mx0 + mx1) / 2f, GroundZ - my0, aCy - (mz0 + mz1) / 2f);
+        } catch { levelMeshes = null; }
+    }
+
     public void Render(SwRenderer r, uint ms) {
         InitGround();
+        InitLevel();
         r.Clear(24, 26, 34);
         r.UpdateCamera();
+
+        // real dungeon level geometry (bg/&lt;territory&gt;.mdl from sqpack), placed under the actors
+        if (levelMeshes != null) {
+            var lw = Matrix4x4.CreateTranslation(levelOffset);
+            foreach (var m in levelMeshes) {
+                var tex = m.TexturePath != null ? Tex(m.TexturePath) : null;
+                r.DrawMesh(m, lw, tex);
+            }
+        }
 
         // ground plane: quad spanning the full map image, textured with the game's map
         if (groundTex != null) {

@@ -202,11 +202,22 @@ public unsafe class DatViewerWindow : Window {
         ImGui.SetNextItemWidth(120);
         ImGui.DragFloat("Speed", ref speed, 0.1f, 0.1f, 8f, "%.1fx");
         ImGui.SameLine();
-        ImGui.SetNextItemWidth(Math.Max(100, ImGui.GetContentRegionAvail().X - 110));
+        if (ImGui.SmallButton("⏮##t0")) { scrubMs = 0; playing = false; }
+        ImGui.SetTooltip("Jump to start");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("◀##stepback")) { scrubMs = Math.Max(0, scrubMs - 1000); playing = false; }
+        ImGui.SetTooltip("Step back 1s");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("▶|##stepfwd")) { scrubMs = Math.Min(replay.TotalMs, scrubMs + 1000); playing = false; }
+        ImGui.SetTooltip("Step forward 1s");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(Math.Max(100, ImGui.GetContentRegionAvail().X - 150));
         var scrub = scrubMs;
-        if (ImGui.SliderFloat("##scrub", ref scrub, 0, Math.Max(1, replay.TotalMs), "%.1fs"))
+        if (ImGui.SliderFloat("##scrub", ref scrub, 0, Math.Max(1, replay.TotalMs), ""))
             playing = false;
         scrubMs = scrub;
+        ImGui.SameLine();
+        ImGui.TextDisabled($"{scrubMs / 1000f:F1}s / {replay.TotalMs / 1000f:F1}s");
 
         // party list parsed from the .dat: click to swing the 3D camera to that player
         var players = replay.Actors.Where(a => a.IsPlayer).ToList();

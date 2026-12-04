@@ -103,6 +103,17 @@ public sealed class Plugin : IDalamudPlugin {
                 else
                     DvLog.Warn($"-dvdatview target not found: {p}");
             }
+            // Marker-file self-test hook: if C:\dvtest\autoview.txt exists, open the .dat path inside it.
+            try {
+                const string marker = @"C:\dvtest\autoview.txt";
+                if (File.Exists(marker)) {
+                    var mp = File.ReadAllText(marker).Trim().Trim('"');
+                    if (File.Exists(mp)) {
+                        DvLog.Info($"autoview marker found, opening {mp}");
+                        DatViewerWindow.Open(mp);
+                    } else DvLog.Warn($"autoview target not found: {mp}");
+                }
+            } catch (Exception e2) { DvLog.Error(e2, "autoview marker failed"); }
         } catch (Exception e) {
             DvLog.Error(e, "failed to parse -dvdatview launch arg");
         }
