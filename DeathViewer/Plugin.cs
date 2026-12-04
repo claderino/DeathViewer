@@ -92,6 +92,21 @@ public sealed class Plugin : IDalamudPlugin {
         Service.PluginInterface.UiBuilder.OpenConfigUi += ConfigWindow.Toggle;
         Service.PluginInterface.UiBuilder.OpenMainUi += ConfigWindow.Toggle;
 
+        // Self-test hook: when the game is launched with -dvdatview=<path>, open the .dat viewer automatically.
+        try {
+            var dvArg = Environment.GetCommandLineArgs()
+                .FirstOrDefault(a => a.StartsWith("-dvdatview=", StringComparison.OrdinalIgnoreCase));
+            if (dvArg != null) {
+                var p = dvArg.Substring("-dvdatview=".Length).Trim('"');
+                if (File.Exists(p))
+                    DatViewerWindow.Open(p);
+                else
+                    DvLog.Warn($"-dvdatview target not found: {p}");
+            }
+        } catch (Exception e) {
+            DvLog.Error(e, "failed to parse -dvdatview launch arg");
+        }
+
         SetupDtrEntry();
 
         Service.ClientState.Login += OnLogin;
