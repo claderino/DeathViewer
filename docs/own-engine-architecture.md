@@ -84,3 +84,22 @@ Launching the game in this sandbox is not possible end-to-end: no zone server ex
 direct `ffxiv_dx11.exe` launch exits/crashes before login, and the Square auth endpoints are
 unreachable through the proxy. The engine needs no login — it replays .dat purely from the
 file + sqpack. In-game: `/dv datview <path.dat>` (or the 👁 button in the Recordings window).
+
+## Self-test launch path (2026-12-04, verified in sandbox)
+
+The game can be launched headlessly by us via `Dalamud.Injector.dll launch` (entrypoint rewrite, the same
+mechanism XIVLauncher uses) against `C:\dvgame\game\ffxiv_dx11.exe` with:
+
+- `Roaming\XIVLauncher\runtime` junction -> a full .NET 10 runtime incl. `Microsoft.WindowsDesktop.App`
+  (Dalamud.Boot needs it; error 0x80008089/0x80008096 otherwise), plus `Roaming\XIVLauncher\dalamudAssets\dev`.
+- A NOP patch of the `call FUN_1401f30b0` (error 6d) at VA 0x14005e203 in our local game copy — the
+  FFIXV_WAKEUP_CNT anti-direct-launch check. Pristine exe kept at `D:\ffxiv_binaries`.
+- A valid `//**sqex0003...**//` ticket (LegacyBlowfish-encrypted args, see /c/dvtest/ticket) carrying
+  `DEV.*` args + `-dvdatview=<path>`; the plugin auto-opens the .dat viewer on that arg.
+
+Verified: game process starts, Dalamud 15.0.4.2 fully initializes inside it (dalamud.log: session init,
+Lumina ready on `C:\dvgame\game\sqpack`). The remaining blocker for a full in-game session is
+authentication: the vanilla duty-replay menu needs a logged-in character, the saved account passwords
+live in the gaming PC's Windows Credential Manager (not reachable over \tsclient), and no FFXIV zone
+server exists in this sandbox. The own-engine replay path needs none of that — it renders .dat files
+with real sqpack assets headlessly (harness: /c/dvtest/engine, frames at /c/dvtest/frame_*.png).
