@@ -70,6 +70,10 @@ public sealed class PluginAssetSource : IAssetSource {
         return null;
     }
 
+    public byte[]? GetRaw(string path) {
+        try { return Gd.GetFile(path)?.Data; } catch { return null; }
+    }
+
     public SwTexture? LoadTex(string path) {
         try {
             var tex = Gd.GetFile<TexFile>(path);

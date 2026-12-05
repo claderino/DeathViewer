@@ -9,6 +9,8 @@ public interface IAssetSource {
     Mesh[]? LoadMdl(string path);
     /// <summary>Load a .tex into RGBA. Returns null if unavailable.</summary>
     SwTexture? LoadTex(string path);
+    /// <summary>Raw file bytes (for .lgb/.lvb layout files). Returns null if unavailable.</summary>
+    byte[]? GetRaw(string path);
     /// <summary>Map texture for a territory map row (e.g. row 864, id "z5d2/01"), plus world mapping params from the Map sheet.</summary>
     (SwTexture? tex, float sizeFactor, float offX, float offY) LoadMapImage(uint mapRowId, string territoryBg, string mapId);
     /// <summary>Resolve the sqpack .mdl path for an actor (NPC via ModelChara row, player via customize tribe/sex).</summary>
@@ -37,9 +39,11 @@ public sealed class ReplayScene {
     // caches
     private readonly Dictionary<uint, Mesh[]?> actorMeshes = new();
     private readonly Dictionary<string, SwTexture?> texCache = new();
-    private Mesh[]? levelMeshes;
-    private Vector3 levelOffset;
+    private readonly Dictionary<string, Mesh[]?> levelMdlCache = new();
+    private readonly List<(Mesh[] meshes, Matrix4x4 world)> levelParts = new();
     private bool levelReady;
+    /// <summary>Lowest world Z of placed level parts (render Y), if the level loaded.</summary>
+    public float LevelFloorZ = float.MaxValue;
 
     public uint TerritoryMapRowId;
     public string TerritoryBg = "";
@@ -63,6 +67,8 @@ public sealed class ReplayScene {
         } catch { }
         if (Replay.Actors.Count > 0)
             GroundZ = Replay.Actors.Min(a => a.Z);
+        if (LevelFloorZ != float.MaxValue)
+            GroundZ = Math.Min(GroundZ, LevelFloorZ);
     }
 
     private SwTexture? Tex(string path) {
@@ -92,42 +98,63 @@ public sealed class ReplayScene {
         return new Vector2(u, v);
     }
 
+    // world (x, y ground, z up) -> render (x, z, y): row-vector matrix swapping Y/Z
+    private static readonly Matrix4x4 WorldToRenderMat = new() {
+        M11 = 1, M23 = 1, M32 = 1, M44 = 1,
+    };
+
     private void InitLevel() {
         if (levelReady) return;
         levelReady = true;
         if (!RenderLevelBg || string.IsNullOrEmpty(TerritoryBg)) return;
         try {
-            var path = $"bg/{TerritoryBg}.mdl";
-            levelMeshes = Assets.LoadMdl(path);
-            if (levelMeshes is not { Length: > 0 }) { levelMeshes = null; return; }
-            // center the level's plan bbox on the actors' plan center; rest its base on the ground
-            float mx0 = float.MaxValue, mx1 = float.MinValue, my0 = float.MaxValue, mz0 = float.MaxValue, mz1 = float.MinValue;
-            foreach (var m in levelMeshes)
-                foreach (var v in m.Verts) {
-                    mx0 = Math.Min(mx0, v.X); mx1 = Math.Max(mx1, v.X);
-                    my0 = Math.Min(my0, v.Y); mz0 = Math.Min(mz0, v.Z); mz1 = Math.Max(mz1, v.Z);
+            // bg/<territoryBg up to last '/'>/bg.lgb  (e.g. bg/ex4/05_zon_z5/dun/z5d2/level/bg.lgb)
+            var slash = TerritoryBg.LastIndexOf('/');
+            var lgbPath = slash > 0 ? $"bg/{TerritoryBg[..slash]}/bg.lgb" : $"bg/{TerritoryBg}/bg.lgb";
+            var raw = Assets.GetRaw(lgbPath);
+            if (raw == null) return;
+            var placements = LgbParser.Parse(raw);
+            if (placements.Count == 0) return;
+
+            // keep only parts near the fight (actor cluster) so software rendering stays fast
+            var cx = Replay.Actors.Count > 0 ? Replay.Actors.Average(a => a.X) : 0f;
+            var cy = Replay.Actors.Count > 0 ? Replay.Actors.Average(a => a.Y) : 0f;
+            const float keepRadius = 220f;
+            var minZ = float.MaxValue;
+
+            foreach (var p in placements) {
+                var dx = p.Pos.X - cx; var dy = p.Pos.Y - cy;
+                if (dx * dx + dy * dy > keepRadius * keepRadius) continue;
+                minZ = Math.Min(minZ, p.Pos.Z);
+                if (!levelMdlCache.TryGetValue(p.ModelPath, out var meshes)) {
+                    try { meshes = Assets.LoadMdl(p.ModelPath); } catch { meshes = null; }
+                    levelMdlCache[p.ModelPath] = meshes;
                 }
-            var aCx = Replay.Actors.Count > 0 ? Replay.Actors.Average(a => a.X) : 0f;
-            var aCy = Replay.Actors.Count > 0 ? Replay.Actors.Average(a => a.Y) : 0f;
-            // level mdl is Y-up like render space: model X = plan X, model Z = plan Y(ground), model Y = height
-            levelOffset = new Vector3(aCx - (mx0 + mx1) / 2f, GroundZ - my0, aCy - (mz0 + mz1) / 2f);
-        } catch { levelMeshes = null; }
+                if (meshes is not { Length: > 0 }) continue;
+                // v_render = v_model * S * R * T * M_map   (row-vector convention)
+                var place = Matrix4x4.CreateScale(p.Scale)
+                    * Matrix4x4.CreateFromYawPitchRoll(p.Rot.Y, p.Rot.X, p.Rot.Z)
+                    * Matrix4x4.CreateTranslation(p.Pos)
+                    * WorldToRenderMat;
+                foreach (var m in meshes)
+                    levelParts.Add((new[] { m }, place));
+            }
+            if (minZ != float.MaxValue) LevelFloorZ = minZ;
+        } catch (Exception) { /* level is best-effort */ }
     }
 
     public void Render(SwRenderer r, uint ms) {
-        InitGround();
         InitLevel();
+        InitGround();
         r.Clear(24, 26, 34);
         r.UpdateCamera();
 
-        // real dungeon level geometry (bg/&lt;territory&gt;.mdl from sqpack), placed under the actors
-        if (levelMeshes != null) {
-            var lw = Matrix4x4.CreateTranslation(levelOffset);
-            foreach (var m in levelMeshes) {
+        // real dungeon level geometry placed by bg.lgb
+        foreach (var (meshes, lw) in levelParts)
+            foreach (var m in meshes) {
                 var tex = m.TexturePath != null ? Tex(m.TexturePath) : null;
                 r.DrawMesh(m, lw, tex);
             }
-        }
 
         // ground plane: quad spanning the full map image, textured with the game's map
         if (groundTex != null) {

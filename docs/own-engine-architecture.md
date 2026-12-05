@@ -103,3 +103,20 @@ authentication: the vanilla duty-replay menu needs a logged-in character, the sa
 live in the gaming PC's Windows Credential Manager (not reachable over \tsclient), and no FFXIV zone
 server exists in this sandbox. The own-engine replay path needs none of that — it renders .dat files
 with real sqpack assets headlessly (harness: /c/dvtest/engine, frames at /c/dvtest/frame_*.png).
+
+## Update (LGB level placement): the viewer now renders the real dungeon geometry
+
+`bg.lgb` format (cracked empirically + cross-checked against SaintCoinach/Sapphire datReader spec):
+header 0x24 B: `LGB1`, fileSize, chunkCount, `LGP1`, chunkSize, layerGroupId, nameOff, groupsOff, groupCount(@0x20).
+Group offset table at 0x24 (i32 rel to 0x24). Group = Layer: u32 LayerID, i32 Name, i32 InstanceObjects
+(offset to entry offset table, rel to group), i32 Count. Entry i at entriesOff + i32[entriesOff+i*4].
+Entry = InstanceObjectBase: i32 AssetType, u32 InstanceID, i32 Name, Transform{pos@0x0C, rot@0x18, scale@0x24},
+BG entries append i32 AssetPath @0x30 (model .mdl) + i32 CollisionAssetPath @0x34.
+Strings are group-relative offsets into a suffix-shared pool at the file tail.
+
+`Game/Engine/LgbParser.cs` parses this; `ReplayScene.InitLevel` loads
+`bg/<TerritoryBg dir>/bg.lgb`, instantiates every `.mdl` placement near the fight
+(world = S * R(yaw,pitch,roll) * T * WorldToRenderMat), and renders it under the actors.
+Ground plane now sits at the level's lowest placed part. Verified headless against the real
+sqpack + sample.dat (Lunar Subterrane): 458 bg mdl placements, frames now show the actual
+crystalline dungeon around the actors (coverage 62% -> 80%).
