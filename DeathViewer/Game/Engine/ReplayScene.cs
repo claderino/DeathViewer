@@ -41,6 +41,7 @@ public sealed class ReplayScene {
     private readonly Dictionary<string, SwTexture?> texCache = new();
     private readonly Dictionary<string, Mesh[]?> levelMdlCache = new();
     private readonly List<(Mesh[] meshes, Matrix4x4 world)> levelParts = new();
+    private readonly List<(Vector3 Min, Vector3 Max)> levelBoxes = new();
     private bool levelReady;
     /// <summary>Lowest world Z of placed level parts (render Y), if the level loaded.</summary>
     public float LevelFloorZ = float.MaxValue;
@@ -126,9 +127,8 @@ public sealed class ReplayScene {
             const float keepRadius = 220f;
             var minZ = float.MaxValue;
 
-            // .dat and lgb share the same world datum (Z-up), so no height realignment needed
-            LevelZOffset = 0f;
-
+            // pass 1: keep placements near the fight and load their meshes
+            var kept = new List<(LgbPlacement P, Mesh[] Meshes)>();
             foreach (var p in placements) {
                 var dx = p.Pos.X - cx; var dy = p.Pos.Y - cy;
                 if (dx * dx + dy * dy > keepRadius * keepRadius) continue;
@@ -138,17 +138,82 @@ public sealed class ReplayScene {
                     levelMdlCache[p.ModelPath] = meshes;
                 }
                 if (meshes is not { Length: > 0 }) continue;
+                kept.Add((p, meshes));
+            }
+
+            // Align level height with the actors: the walking surface of an lgb placement is
+            // origin.Z + modelTopY * scale (models are Y-up, world is Z-up). Pick the highest surface
+            // below the actor median height that is close to an actor in ground X/Y, then shift the
+            // whole level so that surface sits exactly at actor height.
+            if (Replay.Actors.Count > 0) {
+                var az = Replay.Actors.Select(a => a.Z).OrderBy(v => v).ElementAt(Replay.Actors.Count / 2);
+                float bestFloor = float.NegativeInfinity;
+                foreach (var (q, mm) in kept) {
+                    var topY = mm.Max(m => m.Verts.Length > 0 ? m.Verts.Max(v => v.Y) : 0f);
+                    var surfaceZ = q.Pos.Z + topY * q.Scale.Y;
+                    if (surfaceZ > az + 5f) continue;
+                    var dmin = Replay.Actors.Min(a => {
+                        var ddx = q.Pos.X - a.X; var ddy = q.Pos.Y - a.Y; return ddx * ddx + ddy * ddy;
+                    });
+                    if (dmin > 40f * 40f) continue;
+                    if (surfaceZ > bestFloor) bestFloor = surfaceZ;
+                }
+                LevelZOffset = float.IsFinite(bestFloor) ? az - bestFloor : 0f;
+            } else LevelZOffset = 0f;
+
+            // pass 2: build world matrices with the final height alignment
+            foreach (var (p, meshes) in kept) {
                 // v_render = v_model * S * R * T * M_map   (row-vector convention)
                 var place = Matrix4x4.CreateScale(p.Scale)
                     * Matrix4x4.CreateFromYawPitchRoll(p.Rot.Y, p.Rot.X, p.Rot.Z)
                     * Matrix4x4.CreateTranslation(p.Pos)
                     * WorldToRenderMat
                     * Matrix4x4.CreateTranslation(0, LevelZOffset, 0);
-                foreach (var m in meshes)
+                foreach (var m in meshes) {
                     levelParts.Add((new[] { m }, place));
+                    // world-space AABB for camera occlusion tests
+                    if (m.Verts.Length > 0) {
+                        var mn = new Vector3(float.MaxValue); var mx = new Vector3(float.MinValue);
+                        foreach (var v in m.Verts) {
+                            var w = Vector3.Transform(v, place);
+                            mn = Vector3.Min(mn, w); mx = Vector3.Max(mx, w);
+                        }
+                        levelBoxes.Add((mn, mx));
+                    }
+                }
             }
             if (minZ != float.MaxValue) LevelFloorZ = minZ;
         } catch (Exception) { /* level is best-effort */ }
+    }
+
+    /// <summary>Count level-geometry AABBs intersected by the segment a->b (camera occlusion test).</summary>
+    public int OcclusionScore(Vector3 a, Vector3 b) {
+        var d = b - a;
+        var len = d.Length();
+        if (len < 1e-4f) return 0;
+        var dir = d / len;
+        var hits = 0;
+        foreach (var (mn, mx) in levelBoxes) {
+            // slab test
+            var t0 = 0f; var t1 = len;
+            var ok = true;
+            for (var i = 0; i < 3; i++) {
+                var av = i == 0 ? a.X : i == 1 ? a.Y : a.Z;
+                var dv = i == 0 ? dir.X : i == 1 ? dir.Y : dir.Z;
+                var lo = i == 0 ? mn.X : i == 1 ? mn.Y : mn.Z;
+                var hi = i == 0 ? mx.X : i == 1 ? mx.Y : mx.Z;
+                if (MathF.Abs(dv) < 1e-8f) {
+                    if (av < lo || av > hi) { ok = false; break; }
+                } else {
+                    var ta = (lo - av) / dv; var tb = (hi - av) / dv;
+                    if (ta > tb) (ta, tb) = (tb, ta);
+                    t0 = MathF.Max(t0, ta); t1 = MathF.Min(t1, tb);
+                    if (t0 > t1) { ok = false; break; }
+                }
+            }
+            if (ok) hits++;
+        }
+        return hits;
     }
 
     public void Render(SwRenderer r, uint ms) {
