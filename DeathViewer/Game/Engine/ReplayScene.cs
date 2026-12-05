@@ -44,6 +44,8 @@ public sealed class ReplayScene {
     private bool levelReady;
     /// <summary>Lowest world Z of placed level parts (render Y), if the level loaded.</summary>
     public float LevelFloorZ = float.MaxValue;
+    /// <summary>Vertical (render-Y) offset applied to all level parts so the level floor aligns with the actors' height.</summary>
+    public float LevelZOffset;
 
     public uint TerritoryMapRowId;
     public string TerritoryBg = "";
@@ -117,10 +119,15 @@ public sealed class ReplayScene {
             if (placements.Count == 0) return;
 
             // keep only parts near the fight (actor cluster) so software rendering stays fast
+            // actor ground coords are (X, Z); height is Y. lgb ground coords are (Pos.X, Pos.Y); height is Pos.Z.
+            // .dat actor pos is FFXIV Z-up: (X, Y) = ground plane, Z = height
             var cx = Replay.Actors.Count > 0 ? Replay.Actors.Average(a => a.X) : 0f;
             var cy = Replay.Actors.Count > 0 ? Replay.Actors.Average(a => a.Y) : 0f;
             const float keepRadius = 220f;
             var minZ = float.MaxValue;
+
+            // .dat and lgb share the same world datum (Z-up), so no height realignment needed
+            LevelZOffset = 0f;
 
             foreach (var p in placements) {
                 var dx = p.Pos.X - cx; var dy = p.Pos.Y - cy;
@@ -135,7 +142,8 @@ public sealed class ReplayScene {
                 var place = Matrix4x4.CreateScale(p.Scale)
                     * Matrix4x4.CreateFromYawPitchRoll(p.Rot.Y, p.Rot.X, p.Rot.Z)
                     * Matrix4x4.CreateTranslation(p.Pos)
-                    * WorldToRenderMat;
+                    * WorldToRenderMat
+                    * Matrix4x4.CreateTranslation(0, LevelZOffset, 0);
                 foreach (var m in meshes)
                     levelParts.Add((new[] { m }, place));
             }
@@ -146,7 +154,7 @@ public sealed class ReplayScene {
     public void Render(SwRenderer r, uint ms) {
         InitLevel();
         InitGround();
-        r.Clear(24, 26, 34);
+        r.ClearSky();
         r.UpdateCamera();
 
         // real dungeon level geometry placed by bg.lgb
@@ -157,7 +165,8 @@ public sealed class ReplayScene {
             }
 
         // ground plane: quad spanning the full map image, textured with the game's map
-        if (groundTex != null) {
+        // (skipped when real level geometry is present — the level has its own floor)
+        if (groundTex != null && levelParts.Count == 0) {
             var half = mapWorldExtent / 2f;
             // world coords of the map image corners: px 0..2048 -> world = (px-1024)*100/sf - offset
             var x0 = -1024f * 100f / sizeFactor - mapOffX;
@@ -183,11 +192,23 @@ public sealed class ReplayScene {
             var w = WorldToRender(pos.x, pos.y, pos.z);
             var world = Matrix4x4.CreateRotationY(-pos.rot) * Matrix4x4.CreateTranslation(w);
             var meshes = ModelFor(a);
+            // ground ring marker so every actor is clearly visible
+            var ringColor = dead ? new Vector3(0.5f, 0.5f, 0.55f) : a.IsPlayer ? new Vector3(0.35f, 0.6f, 1f) : new Vector3(1f, 0.35f, 0.3f);
+            var ring = MakeRing(a.IsPlayer ? 0.9f : 1.3f);
+            r.DrawMesh(ring, Matrix4x4.CreateTranslation(w + new Vector3(0, 0.05f, 0)), null, ringColor);
+
+            // beacon above the head so every actor reads clearly in the replay
+            r.DrawBillboard(w + new Vector3(0, 2.6f, 0), 0.55f, null,
+                dead ? new Vector3(0.6f, 0.6f, 0.65f) : a.IsPlayer ? new Vector3(0.45f, 0.7f, 1.3f) : new Vector3(1.35f, 0.5f, 0.45f));
+
             if (meshes is { Length: > 0 }) {
                 foreach (var m in meshes) {
                     var tex = m.TexturePath != null ? Tex(m.TexturePath) : null;
-                    // mdl model space is already Y-up; just rotate to heading and translate
-                    r.DrawMesh(m, world, tex, dead ? new Vector3(0.6f, 0.6f, 0.65f) : null);
+                    // brighten actors so they read clearly against the dungeon
+                    var tint = dead ? new Vector3(0.6f, 0.6f, 0.65f)
+                        : a.IsPlayer ? new Vector3(1.25f, 1.25f, 1.3f)
+                        : new Vector3(1.3f, 0.95f, 0.9f);
+                    r.DrawMesh(m, world, tex, tint);
                 }
             } else {
                 // stand-in: a small box
@@ -197,6 +218,24 @@ public sealed class ReplayScene {
                     a.IsPlayer ? new Vector3(0.4f, 0.65f, 1f) : new Vector3(1f, 0.45f, 0.4f));
             }
         }
+    }
+
+    private static Mesh MakeRing(float radius) {
+        const int seg = 24;
+        var verts = new Vector3[seg];
+        var idx = new int[seg * 3];
+        for (var i = 0; i < seg; i++) {
+            var a = i * MathF.PI * 2f / seg;
+            verts[i] = new Vector3(MathF.Cos(a) * radius, 0, MathF.Sin(a) * radius);
+            var j = (i + 1) % seg;
+            idx[i * 3] = seg; idx[i * 3 + 1] = i; idx[i * 3 + 2] = j; // center fan
+        }
+        var all = new Vector3[seg + 1];
+        Array.Copy(verts, all, seg);
+        all[seg] = Vector3.Zero;
+        var norms = new Vector3[seg + 1];
+        for (var i = 0; i <= seg; i++) norms[i] = Vector3.UnitY;
+        return new Mesh { Verts = all, Normals = norms, Uv = new Vector2[seg + 1], Indices = idx };
     }
 
     private static Mesh MakeBox(float w, float h, float d) {

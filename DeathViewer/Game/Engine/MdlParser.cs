@@ -15,6 +15,9 @@ public static class MdlParser {
     /// <summary>Optional log hook (set by the host) for parse diagnostics.</summary>
     public static Action<string>? Log;
 
+    /// <summary>Raw vertex declaration elements per mesh, for diagnostics.</summary>
+    public static (byte Stream, byte Offset, byte Type, byte Usage, byte UsageIndex)[][]? LastDecls;
+
     public sealed class MdlModel {
         public Mesh[] Meshes = [];
         /// <summary>Material name string (from the string table) per mesh, e.g. "mt_m0646b0001_a.mtrl".</summary>
@@ -108,7 +111,15 @@ public static class MdlParser {
             // ---- ElementIds[elementIdCount] (32 B each) ----
             p += elementIdCount * 32;
 
-            // ---- Lods[3] (60 B each) ----
+            // ---- Lods[3] (60 B each): MeshIndex@0 u16, MeshCount@2 u16, VertexDataOffset@52 u32, IndexDataOffset@56 u32 ----
+            var lodMeshIndex = new ushort[3]; var lodMeshCount = new ushort[3];
+            var lodVData = new uint[3]; var lodIData = new uint[3];
+            for (var i = 0; i < 3; i++) {
+                lodMeshIndex[i] = BitConverter.ToUInt16(d, p + i * 60);
+                lodMeshCount[i] = BitConverter.ToUInt16(d, p + i * 60 + 2);
+                lodVData[i] = BitConverter.ToUInt32(d, p + i * 60 + 52);
+                lodIData[i] = BitConverter.ToUInt32(d, p + i * 60 + 56);
+            }
             p += 3 * 60;
 
             // ---- ExtraLods[3] if flags2 & 0x10 ----
@@ -151,14 +162,17 @@ public static class MdlParser {
             p += shapeMeshCount * 12;
             p += shapeValueCount * 4;
 
-            // ---- build meshes from LOD 0 vertex/index buffers ----
-            const int lod = 0;
+            // ---- build meshes from LOD 0 only (highest detail); each LOD owns a mesh range ----
+            // vertex base = lod.VertexDataOffset + mesh.VertexBufferOffset[stream]; index base = lod.IndexDataOffset + StartIndex*2
+            var lod = 0;
+            var lodFirst = lodMeshIndex[0]; var lodLast = lodMeshIndex[0] + lodMeshCount[0];
             var result = new MdlModel { Radius = radius };
             var materialNames = new string?[meshCount];
             var outMeshes = new List<Mesh>(meshCount);
             for (var mi = 0; mi < meshCount; mi++) {
                 var mh = meshes[mi];
                 if (mi >= decls.Length) break;
+                if (mi < lodFirst || mi >= lodLast) continue; // skip other LODs
                 var elements = decls[mi].Where(e => e.Stream != 0xFF).OrderBy(e => e.Offset).ToArray();
                 var verts = new Vector3[mh.VertexCount];
                 var norms = new Vector3[mh.VertexCount];
@@ -166,7 +180,7 @@ public static class MdlParser {
                 var haveNorm = false;
                 for (var v = 0; v < mh.VertexCount; v++) {
                     foreach (var e in elements) {
-                        var pos = (int)(vertexOffset[e.Stream] + mh.VertexBufferOffset[e.Stream] + (uint)v * mh.Stride[e.Stream] + e.Offset);
+                        var pos = (int)(lodVData[lod] + mh.VertexBufferOffset[e.Stream] + (uint)v * mh.Stride[e.Stream] + e.Offset);
                         if (pos < 0 || pos + 16 > d.Length) continue;
                         switch (e.Usage) {
                             case 0: { // Position
@@ -203,7 +217,7 @@ public static class MdlParser {
                 }
                 if (!haveNorm) for (var v = 0; v < norms.Length; v++) norms[v] = Vector3.UnitY;
 
-                var idxPos = (int)(indexOffset[lod] + mh.StartIndex * 2);
+                var idxPos = (int)(lodIData[lod] + mh.StartIndex * 2);
                 var indices = new int[mh.IndexCount];
                 for (var i = 0; i < mh.IndexCount; i++)
                     indices[i] = idxPos + i * 2 + 2 <= d.Length ? BitConverter.ToUInt16(d, idxPos + i * 2) : 0;
@@ -215,6 +229,7 @@ public static class MdlParser {
             }
             result.Meshes = outMeshes.ToArray();
             result.MaterialNames = materialNames;
+            LastDecls = decls.Select(l => l.Where(e => e.Stream != 0xFF).Select(e => (e.Stream, e.Offset, e.Type, e.Usage, e.UsageIndex)).ToArray()).ToArray();
             return result;
         } catch (Exception e) {
             Log?.Invoke("mdl parse ex: " + e.Message);

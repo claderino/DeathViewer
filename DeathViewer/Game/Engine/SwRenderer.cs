@@ -52,6 +52,29 @@ public sealed class SwRenderer {
         }
     }
 
+    // vertical-gradient sky (dungeon backdrop)
+    public Vector3 SkyTop = new(30, 10, 16);
+    public Vector3 SkyBottom = new(96, 34, 40);
+    public float FogStart = 120f, FogEnd = 420f;
+    public Vector3 FogColor = new(60, 22, 28);
+
+    public void ClearSky() {
+        for (var y = 0; y < H; y++) {
+            var t = y / (float)(H - 1);
+            var r = SkyTop.X + (SkyBottom.X - SkyTop.X) * t;
+            var g = SkyTop.Y + (SkyBottom.Y - SkyTop.Y) * t;
+            var b = SkyTop.Z + (SkyBottom.Z - SkyTop.Z) * t;
+            for (var x = 0; x < W; x++) {
+                var o = (y * W + x) * 4;
+                Pix[o] = (byte)Math.Clamp(r, 0, 255);
+                Pix[o + 1] = (byte)Math.Clamp(g, 0, 255);
+                Pix[o + 2] = (byte)Math.Clamp(b, 0, 255);
+                Pix[o + 3] = 255;
+                Z[y * W + x] = float.MaxValue;
+            }
+        }
+    }
+
     public void UpdateCamera() {
         var cp = MathF.Cos(Pitch); var sp = MathF.Sin(Pitch);
         var cy = MathF.Cos(Yaw); var sy = MathF.Sin(Yaw);
@@ -107,10 +130,13 @@ public sealed class SwRenderer {
             var shade = 1f;
             if (wl > 1e-6f) {
                 wnx /= wl; wny /= wl; wnz /= wl;
-                shade = Math.Clamp(wnx * lightDir.X + wny * lightDir.Y + wnz * lightDir.Z, 0f, 1f) * 0.75f + 0.25f;
+                var ndl = wnx * lightDir.X + wny * lightDir.Y + wnz * lightDir.Z;
+                var hemi = 0.5f + 0.5f * wny;
+                shade = Math.Clamp(0.38f * hemi + 0.72f * Math.Max(0f, ndl) + 0.22f, 0f, 1f);
             }
             var z0 = sz[i0] / sw[i0]; var z1 = sz[i1] / sw[i1]; var z2 = sz[i2] / sw[i2];
             RasterTri(x0, y0, z0, x1, y1, z1, x2, y2, z2,
+                sw[i0], sw[i1], sw[i2],
                 mesh.Uv.Length == n ? mesh.Uv[i0] : Vector2.Zero,
                 mesh.Uv.Length == n ? mesh.Uv[i1] : Vector2.Zero,
                 mesh.Uv.Length == n ? mesh.Uv[i2] : Vector2.Zero,
@@ -119,6 +145,7 @@ public sealed class SwRenderer {
     }
 
     private void RasterTri(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2,
+        float d0, float d1, float d2,
         Vector2 uv0, Vector2 uv1, Vector2 uv2, SwTexture? tex, float shade, Vector3? tint) {
         var minX = (int)MathF.Floor(Math.Min(x0, Math.Min(x1, x2)));
         var maxX = (int)MathF.Ceiling(Math.Max(x0, Math.Max(x1, x2)));
@@ -139,6 +166,8 @@ public sealed class SwRenderer {
                 var pi = y * W + x;
                 if (z >= Z[pi]) continue;
                 Z[pi] = z;
+                var depth = w0 * d0 + w1 * d1 + w2 * d2;
+                var fog = Math.Clamp((depth - FogStart) / (FogEnd - FogStart), 0f, 1f);
                 byte r, g, b;
                 if (tex != null) {
                     var u = w0 * uv0.X + w1 * uv1.X + w2 * uv2.X;
@@ -151,6 +180,11 @@ public sealed class SwRenderer {
                     r = (byte)Math.Clamp(170 * shade * tr, 0, 255);
                     g = (byte)Math.Clamp(170 * shade * tg, 0, 255);
                     b = (byte)Math.Clamp(180 * shade * tb, 0, 255);
+                }
+                if (fog > 0f) {
+                    r = (byte)(r + (FogColor.X - r) * fog);
+                    g = (byte)(g + (FogColor.Y - g) * fog);
+                    b = (byte)(b + (FogColor.Z - b) * fog);
                 }
                 var o = pi * 4;
                 Pix[o] = r; Pix[o + 1] = g; Pix[o + 2] = b; Pix[o + 3] = 255;
