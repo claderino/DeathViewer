@@ -266,6 +266,12 @@ public sealed class ReplayScene {
             r.DrawBillboard(w + new Vector3(0, 2.6f, 0), 0.55f, null,
                 dead ? new Vector3(0.6f, 0.6f, 0.65f) : a.IsPlayer ? new Vector3(0.45f, 0.7f, 1.3f) : new Vector3(1.35f, 0.5f, 0.45f));
 
+            // players: procedural base body (the .dat has no equipment), tinted skin/cloth
+            if (a.IsPlayer && !dead) {
+                var skin = new Vector3(0.85f, 0.68f, 0.55f);
+                r.DrawMesh(MakeHumanoid(), world, null, skin);
+            }
+
             if (meshes is { Length: > 0 }) {
                 foreach (var m in meshes) {
                     var tex = m.TexturePath != null ? Tex(m.TexturePath) : null;
@@ -301,6 +307,31 @@ public sealed class ReplayScene {
         var norms = new Vector3[seg + 1];
         for (var i = 0; i <= seg; i++) norms[i] = Vector3.UnitY;
         return new Mesh { Verts = all, Normals = norms, Uv = new Vector2[seg + 1], Indices = idx };
+    }
+
+    /// <summary>Procedural full humanoid (~1.8 m) used as the base body for players, since the
+    /// .dat carries customize data but not the equipped armor pieces.</summary>
+    private static Mesh MakeHumanoid() {
+        var parts = new[] {
+            (0.44f, 0.95f, 0.26f, new Vector3(0, 0.475f, 0)),      // legs
+            (0.52f, 0.62f, 0.30f, new Vector3(0, 1.26f, 0)),        // torso base
+            (0.13f, 0.72f, 0.13f, new Vector3(-0.33f, 1.22f, 0)),   // arm L
+            (0.13f, 0.72f, 0.13f, new Vector3(0.33f, 1.22f, 0)),    // arm R
+            (0.26f, 0.30f, 0.26f, new Vector3(0, 1.72f, 0)),        // head
+        };
+        var verts = new List<Vector3>(); var norms = new List<Vector3>(); var uvs = new List<Vector2>(); var idx = new List<int>();
+        foreach (var (w, h, d, c) in parts) {
+            var b = MakeBox(w, h, d);
+            var baseIdx = verts.Count;
+            for (var i = 0; i < b.Verts.Length; i++) {
+                verts.Add(b.Verts[i] + new Vector3(c.X, c.Y - h / 2f + 0f, c.Z) + new Vector3(0, 0, 0));
+                // MakeBox spans y 0..h, so shift so the part is centered at c.Y
+                verts[^1] = b.Verts[i] + new Vector3(c.X, c.Y - h / 2f, c.Z);
+                norms.Add(b.Normals[i]); uvs.Add(Vector2.Zero);
+            }
+            foreach (var ii in b.Indices) idx.Add(baseIdx + ii);
+        }
+        return new Mesh { Verts = verts.ToArray(), Normals = norms.ToArray(), Uv = uvs.ToArray(), Indices = idx.ToArray() };
     }
 
     private static Mesh MakeBox(float w, float h, float d) {
