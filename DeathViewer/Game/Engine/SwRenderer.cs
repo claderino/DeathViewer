@@ -11,18 +11,52 @@ public sealed class Mesh {
     public string? TexturePath;
 }
 
-/// <summary>A decoded RGBA texture.</summary>
+/// <summary>A decoded RGBA texture with a generated mip chain (trilinear-ish via nearest-mip).</summary>
 public sealed class SwTexture {
     public int W, H;
     public byte[] Rgba = [];
-    public SwTexture(int w, int h, byte[] rgba) { W = w; H = h; Rgba = rgba; }
-    public (byte r, byte g, byte b, byte a) Sample(float u, float v) {
-        if (W <= 0 || H <= 0 || Rgba.Length < W * H * 4) return (255, 255, 255, 255);
+    private byte[][] mips = [];   // mip 0 = Rgba
+    private int[] mipW = [], mipH = [];
+    public SwTexture(int w, int h, byte[] rgba) {
+        W = w; H = h; Rgba = rgba;
+        BuildMips();
+    }
+    private void BuildMips() {
+        var list = new List<byte[]> { Rgba };
+        var ws = new List<int> { W }; var hs = new List<int> { H };
+        var cur = Rgba; var cw = W; var ch = H;
+        while (cw > 1 || ch > 1) {
+            var nw = Math.Max(1, cw / 2); var nh = Math.Max(1, ch / 2);
+            var next = new byte[nw * nh * 4];
+            for (var y = 0; y < nh; y++)
+                for (var x = 0; x < nw; x++) {
+                    // box filter 2x2 (clamped at edges)
+                    var x0 = x * 2; var y0 = y * 2;
+                    long r = 0, g = 0, b = 0, a = 0; var n = 0;
+                    for (var dy = 0; dy < 2; dy++)
+                        for (var dx = 0; dx < 2; dx++) {
+                            var sx = Math.Min(cw - 1, x0 + dx); var sy = Math.Min(ch - 1, y0 + dy);
+                            var o = (sy * cw + sx) * 4;
+                            r += cur[o]; g += cur[o + 1]; b += cur[o + 2]; a += cur[o + 3]; n++;
+                        }
+                    var d = (y * nw + x) * 4;
+                    next[d] = (byte)(r / n); next[d + 1] = (byte)(g / n); next[d + 2] = (byte)(b / n); next[d + 3] = (byte)(a / n);
+                }
+            list.Add(next); ws.Add(nw); hs.Add(nh);
+            cur = next; cw = nw; ch = nh;
+        }
+        mips = list.ToArray(); mipW = ws.ToArray(); mipH = hs.ToArray();
+    }
+    public (byte r, byte g, byte b, byte a) Sample(float u, float v) => SampleLod(u, v, 0f);
+    public (byte r, byte g, byte b, byte a) SampleLod(float u, float v, float lod) {
+        var lv = Math.Clamp((int)MathF.Round(lod), 0, mips.Length - 1);
+        var w = mipW[lv]; var h = mipH[lv]; var data = mips[lv];
+        if (w <= 0 || h <= 0 || data.Length < w * h * 4) return (255, 255, 255, 255);
         u = u - MathF.Floor(u); v = v - MathF.Floor(v);
-        var x = (int)(u * W) % W; if (x < 0) x += W;
-        var y = (int)(v * H) % H; if (y < 0) y += H;
-        var o = (y * W + x) * 4;
-        return (Rgba[o], Rgba[o + 1], Rgba[o + 2], Rgba[o + 3]);
+        var x = (int)(u * w) % w; if (x < 0) x += w;
+        var y = (int)(v * h) % h; if (y < 0) y += h;
+        var o = (y * w + x) * 4;
+        return (data[o], data[o + 1], data[o + 2], data[o + 3]);
     }
 }
 
@@ -132,21 +166,35 @@ public sealed class SwRenderer {
                 wnx /= wl; wny /= wl; wnz /= wl;
                 var ndl = wnx * lightDir.X + wny * lightDir.Y + wnz * lightDir.Z;
                 var hemi = 0.5f + 0.5f * wny;
-                shade = Math.Clamp(0.38f * hemi + 0.72f * Math.Max(0f, ndl) + 0.22f, 0f, 1f);
+                shade = Math.Clamp(0.52f * hemi + 0.78f * Math.Max(0f, ndl) + 0.30f, 0f, 1.15f);
             }
             var z0 = sz[i0] / sw[i0]; var z1 = sz[i1] / sw[i1]; var z2 = sz[i2] / sw[i2];
+            // texture LOD from screen-space uv derivatives (longest screen edge)
+            float lod = 0f;
+            if (tex != null && mesh.Uv.Length == n) {
+                var u0 = mesh.Uv[i0]; var u1 = mesh.Uv[i1]; var u2 = mesh.Uv[i2];
+                var e0 = MathF.Sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+                var e1 = MathF.Sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+                var e2 = MathF.Sqrt((x0 - x2) * (x0 - x2) + (y0 - y2) * (y0 - y2));
+                float du, dv, elen;
+                if (e0 >= e1 && e0 >= e2) { du = (u1.X - u0.X) * tex.W; dv = (u1.Y - u0.Y) * tex.H; elen = e0; }
+                else if (e1 >= e2) { du = (u2.X - u1.X) * tex.W; dv = (u2.Y - u1.Y) * tex.H; elen = e1; }
+                else { du = (u0.X - u2.X) * tex.W; dv = (u0.Y - u2.Y) * tex.H; elen = e2; }
+                var rho = MathF.Sqrt(du * du + dv * dv) / MathF.Max(elen, 1f);
+                lod = MathF.Max(0f, MathF.Log2(rho));
+            }
             RasterTri(x0, y0, z0, x1, y1, z1, x2, y2, z2,
                 sw[i0], sw[i1], sw[i2],
                 mesh.Uv.Length == n ? mesh.Uv[i0] : Vector2.Zero,
                 mesh.Uv.Length == n ? mesh.Uv[i1] : Vector2.Zero,
                 mesh.Uv.Length == n ? mesh.Uv[i2] : Vector2.Zero,
-                tex, shade, tint);
+                tex, shade, tint, lod);
         }
     }
 
     private void RasterTri(float x0, float y0, float z0, float x1, float y1, float z1, float x2, float y2, float z2,
         float d0, float d1, float d2,
-        Vector2 uv0, Vector2 uv1, Vector2 uv2, SwTexture? tex, float shade, Vector3? tint) {
+        Vector2 uv0, Vector2 uv1, Vector2 uv2, SwTexture? tex, float shade, Vector3? tint, float lod = 0f) {
         var minX = (int)MathF.Floor(Math.Min(x0, Math.Min(x1, x2)));
         var maxX = (int)MathF.Ceiling(Math.Max(x0, Math.Max(x1, x2)));
         var minY = (int)MathF.Floor(Math.Min(y0, Math.Min(y1, y2)));
@@ -172,7 +220,7 @@ public sealed class SwRenderer {
                 if (tex != null) {
                     var u = w0 * uv0.X + w1 * uv1.X + w2 * uv2.X;
                     var v = w0 * uv0.Y + w1 * uv1.Y + w2 * uv2.Y;
-                    var c = tex.Sample(u, v);
+                    var c = tex.SampleLod(u, v, lod);
                     r = (byte)Math.Clamp(c.r * shade * tr, 0, 255);
                     g = (byte)Math.Clamp(c.g * shade * tg, 0, 255);
                     b = (byte)Math.Clamp(c.b * shade * tb, 0, 255);
